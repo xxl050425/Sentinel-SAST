@@ -1,0 +1,64 @@
+name: Cross-platform CI
+
+on:
+  push:
+    branches: [linux]
+    tags: ["linux-v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate Linux launcher
+        if: runner.os == 'Linux'
+        run: bash -n run.sh
+      - name: Validate Windows launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path run.ps1), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List; exit 1 }
+      - name: Linux health check
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          SENTINEL_OFFLINE=1 SENTINEL_AUTO_CVE_SYNC=0 python app.py >/tmp/sentinel.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8765/api/health | grep --quiet '"version":"2.1.1"'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/sentinel.log
+          exit 1
+
+  docker:
+    name: Build Linux container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --tag sentinel-sast:ci .

@@ -1,0 +1,11 @@
+services:
+  sentinel-sast:
+    build: .
+    ports:
+      - "8765:8765"
+    volumes:
+      - sentinel-data:/app/instance
+    restart: unless-stopped
+
+volumes:
+  sentinel-data:

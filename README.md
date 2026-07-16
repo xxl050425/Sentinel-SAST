@@ -1,6 +1,13 @@
-# Sentinel SAST 2.1 代码审计与漏洞扫描平台
+# Sentinel SAST 2.1.1 代码审计与漏洞扫描平台
 
 本地部署的自动代码审计平台。上传源码目录、单文件或压缩包后，会立即执行流式静态扫描、敏感信息检测、依赖清单解析和 OSV 已知漏洞查询，并为每个命中项给出源码证据、潜在利用点、攻击路径、验证载荷与修复建议。
+
+## 直接下载
+
+- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/linux-v2.1.1/Sentinel-SAST-Linux-v2.1.1.zip)
+- [Linux v2.1.1 独立发布页与校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/linux-v2.1.1)
+
+压缩包不包含本机 CVE 数据库和历史扫描结果。首次启动会创建隔离的 Python 虚拟环境并安装依赖。
 
 ## 主要能力
 
@@ -23,7 +30,7 @@
 
 > 网站采集只能获得服务器实际发送给浏览器的前端源码、Source Map 和网络响应。未公开的后端源码必须通过源码仓库、源码包或明确的信息泄露入口获得。
 
-## 启动
+## Windows 启动
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -37,6 +44,29 @@ python app.py
 ```
 
 服务默认仅监听本机回环地址。仅在已配置访问控制和主机防火墙的受信任网络中，才应显式设置 `$env:SENTINEL_HOST = "0.0.0.0"` 对外监听。
+
+## Linux 启动
+
+需要 Python 3.9 或更高版本，并确保系统已经安装 `python3-venv`。解压 Linux 包后运行：
+
+```bash
+chmod +x run.sh
+./run.sh
+```
+
+然后访问 <http://127.0.0.1:8765>。监听地址和端口可通过环境变量调整：
+
+```bash
+SENTINEL_HOST=0.0.0.0 PORT=8765 ./run.sh
+```
+
+### Linux Docker 部署
+
+```bash
+docker compose up -d --build
+```
+
+扫描记录和本地 CVE 数据库存储在 Docker 卷 `sentinel-data` 中。容器默认映射到 <http://127.0.0.1:8765>。
 
 ### 网络访问边界
 

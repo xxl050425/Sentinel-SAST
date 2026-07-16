@@ -28,7 +28,7 @@ from scan_jobs import ScanCancelled
 from vulnerability_db import VULNERABILITY_DB
 
 
-ENGINE_VERSION = "2.1.0"
+ENGINE_VERSION = "2.1.1"
 CHUNK_SIZE = 1024 * 1024
 MAX_UPLOAD_BYTES = int(os.environ.get("SENTINEL_MAX_UPLOAD_BYTES", str(4 * 1024 ** 3)))
 MAX_EXTRACTED_BYTES = int(os.environ.get("SENTINEL_MAX_EXTRACTED_BYTES", str(8 * 1024 ** 3)))

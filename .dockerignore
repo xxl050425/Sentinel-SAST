@@ -1,0 +1,15 @@
+.git
+.github
+.idea
+.playwright-mcp
+.agents
+.codex
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+instance
+dist
+build
+*.log

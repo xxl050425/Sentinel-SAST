@@ -1,0 +1,16 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.ps1 text eol=crlf
+
+# Linux release archives must not contain Windows-only launchers or captures.
+run.ps1 export-ignore
+sentinel-desktop.png export-ignore
+sentinel-mobile.png export-ignore
+sentinel-history-v2-desktop.png export-ignore
+sentinel-history-v2-mobile.png export-ignore
+.github export-ignore
+.gitattributes export-ignore
