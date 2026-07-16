@@ -6,8 +6,7 @@
 *.md text eol=lf
 *.ps1 text eol=crlf
 
-# Linux release archives must not contain Windows-only launchers or captures.
-run.ps1 export-ignore
+# Release archives are built from explicit platform file lists.
 sentinel-desktop.png export-ignore
 sentinel-mobile.png export-ignore
 sentinel-history-v2-desktop.png export-ignore

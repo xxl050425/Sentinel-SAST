@@ -4,10 +4,11 @@
 
 ## 直接下载
 
-- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/linux-v2.1.1/Sentinel-SAST-Linux-v2.1.1.zip)
-- [Linux v2.1.1 独立发布页与校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/linux-v2.1.1)
+- [Windows 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.1.1/Sentinel-SAST-v2.1.1-Windows.zip)
+- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.1.1/Sentinel-SAST-v2.1.1-Linux.zip)
+- [v2.1.1 双平台发布页与 SHA-256 校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/v2.1.1)
 
-压缩包不包含本机 CVE 数据库和历史扫描结果。首次启动会创建隔离的 Python 虚拟环境并安装依赖。
+Windows 与 Linux 压缩包来自同一个版本提交，核心功能完全一致。每个包只保留对应平台的启动器和说明文件，不包含本机 CVE 数据库或历史扫描结果。首次启动会创建隔离的 Python 虚拟环境并安装依赖。
 
 ## 主要能力
 

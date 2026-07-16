@@ -2,8 +2,8 @@ name: Cross-platform CI
 
 on:
   push:
-    branches: [linux]
-    tags: ["linux-v*"]
+    branches: [release-v2.1.1]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
