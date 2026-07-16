@@ -1,0 +1,39 @@
+# Runtime data and local vulnerability databases
+instance/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Python caches and environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Editor, browser, and agent state
+.idea/
+.vscode/
+.playwright-mcp/
+.agents/
+.codex/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+*.spec
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Sentinel SAST 在线代码审计平台">
+  <title>Sentinel SAST · 代码审计平台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111820'/%3E%3Cpath d='M16 5 7 9v6c0 6 3.6 10.5 9 12 5.4-1.5 9-6 9-12V9l-9-4Z' fill='none' stroke='%2338d596' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=2.1.0">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">S</div>
+        <div><strong>SENTINEL</strong><span>SAST CONSOLE</span></div>
+      </div>
+
+      <nav class="primary-nav" aria-label="主导航">
+        <p class="nav-label">审计空间</p>
+        <button class="nav-item active" data-view="overview">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+          风险概览
+        </button>
+        <button class="nav-item" data-view="findings">
+          <svg viewBox="0 0 24 24"><path d="M12 3 2.8 19h18.4L12 3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+          漏洞发现 <span id="navFindingCount" class="nav-count hidden">0</span>
+        </button>
+        <button class="nav-item" data-view="files">
+          <svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v11H3V7Z"/><path d="M3 7V4h7l2 3"/></svg>
+          文件热点
+        </button>
+        <button class="nav-item" data-view="rules">
+          <svg viewBox="0 0 24 24"><path d="M7 3h10v4h4v14H3V7h4V3Z"/><path d="M7 12h10M7 16h7"/></svg>
+          规则引擎
+        </button>
+        <button class="nav-item" data-view="history">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/></svg>
+          扫描记录 <span id="navJobCount" class="nav-count hidden">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="engine-status"><i></i><div><span>扫描引擎</span><strong id="sideEngineVersion">在线 · v2.1.0</strong></div></div>
+        <div class="privacy-note">
+          <svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.8 8.2 7 10 4.2-1.8 7-5.4 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-5"/></svg>
+          代码仅在本机进程中分析
+        </div>
+      </div>
+    </aside>
+
+    <div class="content-shell">
+      <header class="topbar">
+        <button id="menuButton" class="icon-button menu-button" title="打开导航" aria-label="打开导航">
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="breadcrumb"><span>安全工作台</span><b>/</b><strong id="pageTitle">风险概览</strong></div>
+        <div class="top-actions">
+          <span id="apiStatus" class="api-status"><i></i>引擎检查中</span>
+          <button id="exportButton" class="button ghost hidden">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>导出报告
+          </button>
+          <button id="newScanButton" class="button primary">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建扫描
+          </button>
+        </div>
+      </header>
+
+      <main>
+        <section id="emptyState" class="empty-state">
+          <div class="intro-block">
+            <p class="eyebrow">STATIC APPLICATION SECURITY TESTING</p>
+            <h1>让每一行代码都经得起审查</h1>
+            <p>导入项目源码，自动识别语言与风险模式，定位命令注入、SQL 注入、不安全反序列化、硬编码密钥等高价值漏洞。</p>
+            <div class="capability-row">
+              <span><i></i>流式 SAST + 依赖漏洞扫描</span>
+              <span><i></i>递归压缩包与超大文件</span>
+              <span><i></i>利用点 / 攻击路径输出</span>
+            </div>
+          </div>
+
+          <div class="ingest-grid">
+            <div id="dropzone" class="dropzone" aria-label="源码拖放区域">
+              <div class="drop-icon">
+                <svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3V7Z"/><path d="M12 16V11M9.5 13.5 12 11l2.5 2.5"/></svg>
+              </div>
+              <h2>导入待审计源码</h2>
+              <p>拖放项目文件、目录或 ZIP/TAR/7Z。服务端采用流式读取、递归解包和压缩炸弹防护，可分析超大代码仓库。</p>
+              <div class="drop-actions">
+                <button id="chooseFolder" class="button primary" type="button">选择代码目录</button>
+                <button id="chooseFiles" class="button secondary" type="button">选择文件 / 压缩包</button>
+              </div>
+              <div class="url-scan-box">
+                <span>或输入源码仓库 / 压缩包网址</span>
+                <div><input id="sourceUrl" type="url" placeholder="源码仓库、压缩包或需要深度采集的网站网址"><button id="scanUrlButton" class="button secondary" type="button">下载源码</button><button id="crawlWebsiteButton" class="button primary" type="button">深度采集网站</button></div>
+                <input id="sourceBranch" type="text" placeholder="可选：分支或标签，例如 main">
+                <div class="web-crawl-options"><label>最多页面 <input id="webMaxPages" type="number" min="1" max="100" value="30"></label><label><input id="includeThirdParty" type="checkbox" checked>采集第三方脚本与接口响应</label></div>
+              </div>
+              <div id="selectionSummary" class="selection-summary hidden"></div>
+            </div>
+
+            <aside class="quick-panel">
+              <div class="quick-head"><span>快速体验</span><span class="demo-tag">DEMO</span></div>
+              <h3>查看一次完整漏洞扫描</h3>
+              <p>使用内置的 Python、JavaScript 和 PHP 漏洞样例，体验风险定位与报告输出。</p>
+              <div class="demo-preview">
+                <div><span class="file-dot python"></span>backend/app.py <b>5</b></div>
+                <div><span class="file-dot javascript"></span>frontend/profile.js <b>3</b></div>
+                <div><span class="file-dot php"></span>legacy/user.php <b>4</b></div>
+              </div>
+              <button id="demoButton" class="button demo-button">
+                运行示例扫描
+                <svg viewBox="0 0 24 24"><path d="M5 12h14M14 7l5 5-5 5"/></svg>
+              </button>
+            </aside>
+          </div>
+
+          <div class="language-strip">
+            <span>支持</span><b>Python</b><b>JavaScript</b><b>TypeScript</b><b>PHP</b><b>Java</b><b>Go</b><b>C/C++</b><b>Ruby</b><b>配置文件</b>
+          </div>
+        </section>
+
+        <section id="scanState" class="scan-state hidden" aria-live="polite">
+          <div class="scanner-visual">
+            <div class="scanner-grid"></div><div class="scan-line"></div>
+            <svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.8 8.2 7 10 4.2-1.8 7-5.4 7-10V6l-7-3Z"/><path d="M9 12h6M12 9v6"/></svg>
+          </div>
+          <p class="eyebrow">ANALYSIS IN PROGRESS</p>
+          <h2>正在分析代码安全性</h2>
+          <p id="scanStage">建立文件索引...</p>
+          <div class="progress"><i id="scanProgress"></i></div>
+          <div class="scan-steps">
+            <span class="active">文件识别</span><span>语义规则</span><span>风险定级</span><span>生成报告</span>
+          </div>
+          <button id="cancelScanButton" class="button secondary scan-cancel" type="button">取消扫描</button>
+        </section>
+
+        <section id="resultsState" class="results hidden">
+          <div id="overviewView" class="view-panel"></div>
+          <div id="findingsView" class="view-panel hidden"></div>
+          <div id="filesView" class="view-panel hidden"></div>
+          <div id="rulesView" class="view-panel hidden"></div>
+          <div id="historyView" class="view-panel hidden"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="{{ url_for('static', filename='app.js') }}?v=2.1.0"></script>
+</body>
+</html>

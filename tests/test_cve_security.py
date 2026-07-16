@@ -1,0 +1,127 @@
+import gzip
+import json
+import os
+import sys
+import tempfile
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from cve_catalog import CVECatalog, NVD_API_HOST  # noqa: E402
+
+
+class _Response:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, limit=-1):
+        return self.body if limit < 0 else self.body[:limit]
+
+
+class CVESecurityTests(unittest.TestCase):
+    def test_nvd_api_key_is_first_hop_only_and_not_substring_matched(self):
+        requests = []
+
+        def fake_open(request, timeout=0):
+            requests.append(request)
+            return _Response(b"{}")
+
+        with mock.patch.dict(os.environ, {"NVD_API_KEY": "test-secret"}, clear=False), mock.patch(
+            "cve_catalog.secure_urlopen", side_effect=fake_open
+        ):
+            CVECatalog._fetch_json("https://%s/rest/json/cves/2.0" % NVD_API_HOST)
+            CVECatalog._fetch_json("https://attacker.test/collect?nvd.nist.gov")
+
+        official = requests[0]
+        unredirected = {key.lower(): value for key, value in official.unredirected_hdrs.items()}
+        ordinary = {key.lower(): value for key, value in official.headers.items()}
+        self.assertEqual(unredirected["apikey"], "test-secret")
+        self.assertNotIn("apikey", ordinary)
+
+        redirected = urllib.request.HTTPRedirectHandler().redirect_request(
+            official, None, 302, "Found", {}, "https://attacker.test/collect"
+        )
+        redirected_headers = {key.lower(): value for key, value in redirected.header_items()}
+        self.assertNotIn("apikey", redirected_headers)
+
+        attacker = requests[1]
+        self.assertNotIn("apikey", {key.lower() for key, _value in attacker.header_items()})
+
+    def test_nvd_feed_decompression_expanded_size_limit_stops_retries(self):
+        body = json.dumps({"vulnerabilities": [], "padding": "A" * 8192}).encode("utf-8")
+        compressed = gzip.compress(body)
+        calls = []
+
+        def fake_open(request, timeout=0):
+            calls.append(request)
+            return _Response(compressed)
+
+        env = {
+            "SENTINEL_NVD_FEED_TEMPLATE": "https://feeds.test/{label}.json.gz",
+            "SENTINEL_MAX_NVD_FEED_BYTES": str(len(compressed) + 1),
+            "SENTINEL_MAX_NVD_FEED_EXPANDED_BYTES": "512",
+            "SENTINEL_MAX_NVD_FEED_COMPRESSION_RATIO": "1000",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            catalog = CVECatalog(Path(temp_dir) / "catalog.db")
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch(
+                "cve_catalog.secure_urlopen", side_effect=fake_open
+            ), mock.patch("cve_catalog.time.sleep"):
+                with self.assertRaisesRegex(RuntimeError, "expanded-size"):
+                    catalog._sync_nvd_feeds(full=False)
+
+        self.assertEqual(len(calls), 1)
+
+    def test_nvd_feed_compression_ratio_limit_is_enforced(self):
+        body = json.dumps({"vulnerabilities": [], "padding": "A" * 8192}).encode("utf-8")
+        compressed = gzip.compress(body)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "SENTINEL_MAX_NVD_FEED_EXPANDED_BYTES": str(len(body) + 1),
+                "SENTINEL_MAX_NVD_FEED_COMPRESSION_RATIO": "2",
+            },
+            clear=False,
+        ):
+            with self.assertRaisesRegex(ValueError, "compression-ratio"):
+                CVECatalog._decode_nvd_feed(compressed, len(body) + 1, 2)
+
+    def test_successful_full_feed_sync_does_not_poison_next_refresh(self):
+        compressed = gzip.compress(json.dumps({"vulnerabilities": []}).encode("utf-8"))
+        calls = []
+
+        def fake_open(request, timeout=0):
+            calls.append(request.full_url)
+            return _Response(compressed)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            catalog = CVECatalog(Path(temp_dir) / "catalog.db")
+            with mock.patch.dict(
+                os.environ,
+                {"SENTINEL_NVD_FEED_TEMPLATE": "https://feeds.test/{label}.json.gz"},
+                clear=False,
+            ), mock.patch("cve_catalog.secure_urlopen", side_effect=fake_open):
+                catalog._sync_nvd_feeds(full=True)
+                feeds_per_refresh = len(calls)
+                self.assertGreater(feeds_per_refresh, 0)
+                self.assertEqual(catalog._metadata("nvd_feed_completed_years"), "[]")
+
+                catalog._sync_nvd_feeds(full=True)
+
+        self.assertEqual(len(calls), feeds_per_refresh * 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
