@@ -6,7 +6,7 @@
   <meta name="description" content="Sentinel SAST 在线代码审计平台">
   <title>Sentinel SAST · 代码审计平台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111820'/%3E%3Cpath d='M16 5 7 9v6c0 6 3.6 10.5 9 12 5.4-1.5 9-6 9-12V9l-9-4Z' fill='none' stroke='%2338d596' stroke-width='2'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=2.1.1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=2.2.0-dev">
 </head>
 <body>
   <div class="app-shell">
@@ -41,7 +41,7 @@
       </nav>
 
       <div class="sidebar-foot">
-        <div class="engine-status"><i></i><div><span>扫描引擎</span><strong id="sideEngineVersion">在线 · v2.1.1</strong></div></div>
+        <div class="engine-status"><i></i><div><span>扫描引擎</span><strong id="sideEngineVersion">在线 · v2.2.0-dev</strong></div></div>
         <div class="privacy-note">
           <svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.8 8.2 7 10 4.2-1.8 7-5.4 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-5"/></svg>
           代码仅在本机进程中分析
@@ -57,9 +57,16 @@
         <div class="breadcrumb"><span>安全工作台</span><b>/</b><strong id="pageTitle">风险概览</strong></div>
         <div class="top-actions">
           <span id="apiStatus" class="api-status"><i></i>引擎检查中</span>
-          <button id="exportButton" class="button ghost hidden">
-            <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>导出报告
-          </button>
+          <div id="exportMenuWrap" class="export-menu-wrap hidden">
+            <button id="exportButton" class="button ghost" type="button" aria-haspopup="menu" aria-expanded="false">
+              <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>导出
+            </button>
+            <div id="exportMenu" class="export-menu hidden" role="menu">
+              <button type="button" role="menuitem" data-report-format="markdown"><b>Markdown</b><span>.md</span></button>
+              <button type="button" role="menuitem" data-report-format="sarif"><b>SARIF 2.1.0</b><span>.sarif</span></button>
+              <button type="button" role="menuitem" data-report-format="json"><b>JSON</b><span>.json</span></button>
+            </div>
+          </div>
           <button id="newScanButton" class="button primary">
             <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建扫描
           </button>
@@ -147,6 +154,6 @@
   </div>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="{{ url_for('static', filename='app.js') }}?v=2.1.1"></script>
+  <script src="{{ url_for('static', filename='app.js') }}?v=2.2.0-dev"></script>
 </body>
 </html>

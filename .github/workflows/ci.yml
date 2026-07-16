@@ -2,7 +2,7 @@ name: Cross-platform CI
 
 on:
   push:
-    branches: [release-v2.1.1]
+    branches: [release-v2.1.1, develop]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -47,7 +47,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
-            if curl --fail --silent http://127.0.0.1:8765/api/health | grep --quiet '"version":"2.1.1"'; then
+            if curl --fail --silent http://127.0.0.1:8765/api/health | grep --quiet '"version":"2.2.0-dev"'; then
               exit 0
             fi
             sleep 1

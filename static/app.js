@@ -69,7 +69,7 @@ function resetScan() {
   state.result = null;
   state.selectedId = null;
   state.filters = { query: '', severity: 'all', language: 'all', type: 'all' };
-  $('#exportButton').classList.add('hidden');
+  $('#exportMenuWrap').classList.add('hidden');
   $('#navFindingCount').classList.add('hidden');
   $('#selectionSummary').classList.add('hidden');
   switchView('overview');
@@ -276,7 +276,7 @@ function openFilePicker(directory) {
 function showResults(data) {
   state.result = data;
   state.selectedId = data.findings[0]?.id || null;
-  $('#exportButton').classList.remove('hidden');
+  $('#exportMenuWrap').classList.remove('hidden');
   const navCount = $('#navFindingCount');
   navCount.textContent = data.summary.findings;
   navCount.classList.remove('hidden');
@@ -728,7 +728,7 @@ function switchView(view) {
   if (view === 'history') {
     $$('.view-panel').forEach(panel => panel.classList.add('hidden'));
     $('#historyView').classList.remove('hidden');
-    $('#exportButton').classList.toggle('hidden', !state.result);
+    $('#exportMenuWrap').classList.toggle('hidden', !state.result);
     setScreen('results');
     loadJobHistory();
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -743,29 +743,42 @@ function switchView(view) {
     state.view = 'overview';
     $('#pageTitle').textContent = pageNames.overview;
     $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === 'overview'));
-    $('#exportButton').classList.add('hidden');
+    $('#exportMenuWrap').classList.add('hidden');
     setScreen('empty');
   }
   $('.sidebar').classList.remove('open');
 }
 
-async function exportReport() {
+function closeExportMenu() {
+  $('#exportMenu').classList.add('hidden');
+  $('#exportButton').setAttribute('aria-expanded', 'false');
+}
+
+async function exportReport(format = 'markdown') {
   if (!state.result) return;
+  const formats = {
+    markdown: { endpoint: '/api/report', extension: 'md', label: 'Markdown' },
+    sarif: { endpoint: '/api/report/sarif', extension: 'sarif', label: 'SARIF' },
+    json: { endpoint: '/api/report/json', extension: 'json', label: 'JSON' },
+  };
+  const selected = formats[format] || formats.markdown;
+  closeExportMenu();
   try {
-    const response = await fetch('/api/report', {
+    const response = await fetch(selected.endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state.result),
     });
-    if (!response.ok) throw new Error('报告生成失败');
+    const errorData = response.ok ? null : await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(errorData.error || '报告生成失败');
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `sentinel-${state.result.scanId}.md`;
+    link.download = `sentinel-${state.result.scanId}.${selected.extension}`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    toast('Markdown 审计报告已导出');
+    toast(`${selected.label} 审计报告已导出`);
   } catch (error) { toast(error.message); }
 }
 
@@ -780,7 +793,16 @@ $('#dropzone').addEventListener('drop', event => scanFiles(event.dataTransfer.fi
 $('#demoButton').addEventListener('click', () => runScan(() => fetch('/api/jobs/demo', { method: 'POST' })));
 $('#newScanButton').addEventListener('click', resetScan);
 $('#cancelScanButton').addEventListener('click', cancelActiveScan);
-$('#exportButton').addEventListener('click', exportReport);
+$('#exportButton').addEventListener('click', event => {
+  event.stopPropagation();
+  const menu = $('#exportMenu');
+  const opening = menu.classList.contains('hidden');
+  menu.classList.toggle('hidden', !opening);
+  $('#exportButton').setAttribute('aria-expanded', String(opening));
+});
+$$('[data-report-format]').forEach(button => button.addEventListener('click', () => exportReport(button.dataset.reportFormat)));
+document.addEventListener('click', event => { if (!event.target.closest('#exportMenuWrap')) closeExportMenu(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closeExportMenu(); });
 $('#menuButton').addEventListener('click', () => $('.sidebar').classList.toggle('open'));
 $$('.nav-item').forEach(item => item.addEventListener('click', () => switchView(item.dataset.view)));
 

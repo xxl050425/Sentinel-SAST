@@ -67,6 +67,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .button.primary:hover { background: #0d945e; }
 .button.secondary, .button.ghost { background: white; border-color: #d9dfe3; color: #44515b; }
 .button.secondary:hover, .button.ghost:hover { border-color: #aeb9c0; background: #f8fafb; }
+.export-menu-wrap { position: relative; }
+.export-menu { position: absolute; z-index: 40; top: calc(100% + 7px); right: 0; width: 190px; padding: 5px; border: 1px solid var(--line); border-radius: 4px; background: white; box-shadow: 0 12px 30px rgba(24,36,45,.14); }
+.export-menu button { width: 100%; min-height: 38px; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; border: 0; border-radius: 3px; background: transparent; color: var(--ink); text-align: left; }
+.export-menu button:hover, .export-menu button:focus-visible { background: #edf8f4; outline: 0; }.export-menu b { font-size: 11px; }.export-menu span { color: var(--muted); font: 9px Consolas, monospace; }
 .icon-button { width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 4px; background: white; color: var(--ink); }
 .icon-button svg { width: 18px; }
 .menu-button { display: none; }

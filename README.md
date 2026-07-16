@@ -1,4 +1,4 @@
-# Sentinel SAST 2.1.1 代码审计与漏洞扫描平台
+# Sentinel SAST 2.2.0-dev 代码审计与漏洞扫描平台
 
 本地部署的自动代码审计平台。上传源码目录、单文件或压缩包后，会立即执行流式静态扫描、敏感信息检测、依赖清单解析和 OSV 已知漏洞查询，并为每个命中项给出源码证据、潜在利用点、攻击路径、验证载荷与修复建议。
 
@@ -25,7 +25,7 @@ Windows 与 Linux 压缩包来自同一个版本提交，核心功能完全一�
 - **超大项目**：上传与解包均使用磁盘临时文件和分块读取，不再将整个仓库载入内存。
 - **扫描任务中心**：扫描在后台队列中运行并持久化任务摘要与完整结果；可在“扫描记录”中查看历史结果、跟踪进度、取消任务或删除记录。
 - **压缩包分析**：递归支持 ZIP、TAR、TAR.GZ/TGZ、TAR.BZ2、TAR.XZ 和 7Z，包含路径穿越、成员大小、总解压量、嵌套深度和压缩比防护。
-- **报告导出**：一键导出包含利用点和验证步骤的 Markdown 报告。
+- **标准报告导出**：支持 Markdown、原始 JSON 与 SARIF 2.1.0；SARIF 可接入 GitHub Code Scanning 和兼容的 CI/安全平台。
 
 > “潜在漏洞”不等于已确认可利用。最终结论仍需结合真实输入是否可控、调用链是否可达、部署配置和运行权限复核。平台会尽可能输出可直接验证的位置与条件，但任何纯静态工具都无法保证发现所有漏洞。
 
@@ -194,5 +194,7 @@ $env:SENTINEL_RULE_FEEDS = "https://example.local/sentinel-rules.json"
 - `GET /api/cve/search?q=CVE-2024-xxxx`：按编号或关键词查询本地 CVE 库
 - `POST /api/cve/sync`：`{"mode":"incremental"}` 或 `{"mode":"full"}`
 - `POST /api/report`：根据扫描结果生成 Markdown 报告
+- `POST /api/report/sarif`：根据扫描结果生成 SARIF 2.1.0 报告
+- `POST /api/report/json`：导出完整 JSON 扫描结果
 
 异步创建接口返回 `202 Accepted`。客户端应轮询任务状态；状态为 `completed` 后再读取结果，也可在执行期间调用取消接口。

@@ -9,6 +9,7 @@ from flask import Flask, Response, jsonify, render_template, request
 
 from advanced_engine import CHUNK_SIZE, ENGINE_VERSION, MAX_UPLOAD_BYTES, scan_demo, scan_remote_url, scan_uploads
 from cve_catalog import CVE_CATALOG
+from report_formats import render_json_report, render_sarif_report, report_filename, validate_report_payload
 from scan_jobs import JobCapacityError, ScanJobStore
 from vulnerability_db import VULNERABILITY_DB
 from web_crawler import scan_website
@@ -359,7 +360,10 @@ def cve_sync():
 
 @app.route("/api/report", methods=["POST"])
 def report():
-    data = request.get_json(silent=True) or {}
+    try:
+        data = validate_report_payload(request.get_json(silent=True))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     summary = data.get("summary", {})
     findings = data.get("findings", [])
     ingestion = data.get("ingestion", {})
@@ -447,7 +451,31 @@ def report():
             lines.extend(["- 公告参考：%s" % ", ".join(references), ""])
     payload = "\n".join(lines)
     return Response(payload, mimetype="text/markdown; charset=utf-8", headers={
-        "Content-Disposition": "attachment; filename=sentinel-audit-report.md"
+        "Content-Disposition": "attachment; filename=%s" % report_filename(data, "md")
+    })
+
+
+@app.route("/api/report/sarif", methods=["POST"])
+def report_sarif():
+    try:
+        data = validate_report_payload(request.get_json(silent=True))
+        payload = render_sarif_report(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return Response(payload, mimetype="application/sarif+json", headers={
+        "Content-Disposition": "attachment; filename=%s" % report_filename(data, "sarif")
+    })
+
+
+@app.route("/api/report/json", methods=["POST"])
+def report_json():
+    try:
+        data = validate_report_payload(request.get_json(silent=True))
+        payload = render_json_report(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return Response(payload, mimetype="application/json", headers={
+        "Content-Disposition": "attachment; filename=%s" % report_filename(data, "json")
     })
 
 

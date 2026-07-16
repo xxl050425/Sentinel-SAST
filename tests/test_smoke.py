@@ -38,7 +38,7 @@ class SentinelSmokeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, msg=response.get_data(as_text=True))
         data = response.get_json()
         self.assertGreater(data["summary"]["findings"], 0)
-        self.assertEqual(data["engine"]["version"], "2.1.1")
+        self.assertEqual(data["engine"]["version"], "2.2.0-dev")
         self.assertEqual(data["summary"]["potentialFindings"], data["summary"]["findings"])
         self.assertEqual(data["summary"]["knownCveFindings"], 0)
         self.assertIn("exploitPoint", data["findings"][0]["exploit"])
@@ -129,6 +129,33 @@ class SentinelSmokeTests(unittest.TestCase):
         response = self.client.post("/api/report", json=scan)
         self.assertEqual(response.status_code, 200)
         self.assertIn("利用点与验证".encode("utf-8"), response.data)
+        self.assertIn(("sentinel-%s.md" % scan["scanId"]), response.headers["Content-Disposition"])
+
+    def test_sarif_report_contains_rules_locations_and_fingerprints(self):
+        scan = self.client.post("/api/demo-scan").get_json()
+        response = self.client.post("/api/report/sarif", json=scan)
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(response.mimetype, "application/sarif+json")
+        sarif = response.get_json()
+        self.assertEqual(sarif["version"], "2.1.0")
+        run = sarif["runs"][0]
+        self.assertEqual(run["tool"]["driver"]["version"], "2.2.0-dev")
+        self.assertEqual(len(run["results"]), scan["summary"]["findings"])
+        self.assertEqual(len({rule["id"] for rule in run["tool"]["driver"]["rules"]}), len(run["tool"]["driver"]["rules"]))
+        first = run["results"][0]
+        self.assertIn(first["level"], {"error", "warning", "note"})
+        self.assertGreaterEqual(first["locations"][0]["physicalLocation"]["region"]["startLine"], 1)
+        self.assertIn("sentinelFindingId/v1", first["partialFingerprints"])
+        self.assertIn("security-severity", run["tool"]["driver"]["rules"][0]["properties"])
+
+    def test_json_report_round_trips_scan_and_rejects_invalid_findings(self):
+        scan = self.client.post("/api/demo-scan").get_json()
+        response = self.client.post("/api/report/json", json=scan)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["scanId"], scan["scanId"])
+        self.assertIn(("sentinel-%s.json" % scan["scanId"]), response.headers["Content-Disposition"])
+        invalid = self.client.post("/api/report/sarif", json={"findings": "invalid"})
+        self.assertEqual(invalid.status_code, 400)
 
     def test_7z_archive_when_py7zr_is_available(self):
         try:
