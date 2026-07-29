@@ -1,12 +1,12 @@
-# Sentinel SAST 2.2.0-dev 代码审计与漏洞扫描平台
+# Sentinel SAST 2.2.0 代码审计与漏洞扫描平台
 
 本地部署的自动代码审计平台。上传源码目录、单文件或压缩包后，会立即执行流式静态扫描、敏感信息检测、依赖清单解析和 OSV 已知漏洞查询，并为每个命中项给出源码证据、潜在利用点、攻击路径、验证载荷与修复建议。
 
 ## 直接下载
 
-- [Windows 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.1.1/Sentinel-SAST-v2.1.1-Windows.zip)
-- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.1.1/Sentinel-SAST-v2.1.1-Linux.zip)
-- [v2.1.1 双平台发布页与 SHA-256 校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/v2.1.1)
+- [Windows 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.0/Sentinel-SAST-v2.2.0-Windows.zip)
+- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.0/Sentinel-SAST-v2.2.0-Linux.zip)
+- [v2.2.0 双平台发布页与 SHA-256 校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/v2.2.0)
 
 Windows 与 Linux 压缩包来自同一个版本提交，核心功能完全一致。每个包只保留对应平台的启动器和说明文件，不包含本机 CVE 数据库或历史扫描结果。首次启动会创建隔离的 Python 虚拟环境并安装依赖。
 

@@ -492,7 +492,7 @@ function headerHtml(title, subtitle = '静态代码安全扫描结果') {
 function standaloneHeaderHtml(title, subtitle = '平台配置与接入能力') {
   return `<div class="result-head">
     <div><p>${escapeHtml(subtitle)}</p><h1>${escapeHtml(title)}</h1></div>
-    <div class="scan-meta"><span>引擎 <b>${escapeHtml(state.health?.version || '2.2.0-dev')}</b></span></div>
+    <div class="scan-meta"><span>引擎 <b>${escapeHtml(state.health?.version || '2.2.0')}</b></span></div>
   </div>`;
 }
 

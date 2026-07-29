@@ -42,7 +42,7 @@ class SentinelSmokeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, msg=response.get_data(as_text=True))
         data = response.get_json()
         self.assertGreater(data["summary"]["findings"], 0)
-        self.assertEqual(data["engine"]["version"], "2.2.0-dev")
+        self.assertEqual(data["engine"]["version"], "2.2.0")
         self.assertEqual(data["summary"]["potentialFindings"], data["summary"]["findings"])
         self.assertEqual(data["summary"]["knownCveFindings"], 0)
         self.assertIn("exploitPoint", data["findings"][0]["exploit"])
@@ -143,7 +143,7 @@ class SentinelSmokeTests(unittest.TestCase):
         sarif = response.get_json()
         self.assertEqual(sarif["version"], "2.1.0")
         run = sarif["runs"][0]
-        self.assertEqual(run["tool"]["driver"]["version"], "2.2.0-dev")
+        self.assertEqual(run["tool"]["driver"]["version"], "2.2.0")
         self.assertEqual(len(run["results"]), scan["summary"]["findings"])
         self.assertEqual(len({rule["id"] for rule in run["tool"]["driver"]["rules"]}), len(run["tool"]["driver"]["rules"]))
         first = run["results"][0]
