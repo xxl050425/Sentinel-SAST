@@ -158,6 +158,11 @@ class Dependency:
     cpe: Optional[str] = None
 
 
+def _tracking_key(*parts: object) -> str:
+    normalised = "|".join(" ".join(str(part or "").replace("\\", "/").lower().split()) for part in parts)
+    return hashlib.sha1(normalised.encode("utf-8")).hexdigest()[:20]
+
+
 def _safe_path(name: str) -> Optional[str]:
     cleaned = (name or "").replace("\\", "/").lstrip("/")
     path = PurePosixPath(cleaned)
@@ -639,6 +644,7 @@ def _scan_code(
             warnings.append("疑似二进制文件，已跳过文本规则：%s" % source.path)
             continue
         seen = set()
+        tracking_occurrences = Counter()
         file_findings = 0
         line_count = 0
         for line_no, line, window in _context_windows(source.disk_path, encoding):
@@ -655,8 +661,12 @@ def _scan_code(
                     context = "\n".join(item[1] for item in window)
                     exploit = _exploit(rule, source.path, line_no, evidence, context)
                     fingerprint = hashlib.sha1((source.sha256 + rule.id + str(line_no) + str(match.start())).encode("utf-8")).hexdigest()[:12]
+                    stable_key_base = (source.path, rule.id, evidence)
+                    stable_ordinal = tracking_occurrences[stable_key_base]
+                    tracking_occurrences[stable_key_base] += 1
                     finding = {
                         "id": fingerprint, "ruleId": rule.id, "title": rule.title,
+                        "trackingKey": _tracking_key("sast", source.path, rule.id, evidence, stable_ordinal),
                         "severity": rule.severity, "cwe": rule.cwe, "confidence": rule.confidence,
                         "file": source.path, "language": source.language, "line": line_no,
                         "description": rule.description, "remediation": rule.remediation,
@@ -1011,6 +1021,7 @@ def _scan_dependencies(
             finding_keys.update((dep.file, cve_id) for cve_id in related_cves)
             findings.append({
                 "id": fingerprint, "ruleId": "DEP-%s" % vuln_id, "title": "%s %s 存在已知漏洞%s" % (dep.name, dep.version, "（CISA 已知在野利用）" if known_exploited else ""),
+                "trackingKey": _tracking_key("dependency", dep.file, dep.ecosystem, dep.name, dep.version, vuln_id),
                 "severity": severity, "cwe": cwes[0] if cwes else "CWE-1104", "confidence": "high", "file": dep.file,
                 "language": "Dependency", "line": dep.line, "description": primary_cve.get("description") or vuln.get("summary") or vuln.get("details", "已被公开漏洞库标记为受影响版本。")[:1200],
                 "remediation": "升级到 OSV 受影响范围之外的版本，并结合调用链确认可达性。",
@@ -1046,6 +1057,7 @@ def _scan_dependencies(
             findings.append({
                 "id": fingerprint, "ruleId": "NVD-%s" % cve_id,
                 "title": "%s %s 命中 %s%s" % (dep.name, dep.version, cve_id, "（CISA 已知在野利用）" if known_exploited else ""),
+                "trackingKey": _tracking_key("cve-cpe", dep.file, dep.cpe, dep.version, cve_id),
                 "severity": severity, "cwe": (record.get("cwes") or ["CWE-1104"])[0], "confidence": "high",
                 "file": dep.file, "language": "Dependency", "line": dep.line,
                 "description": record.get("description") or "SBOM/CPE 产品版本命中 NVD 受影响范围。",

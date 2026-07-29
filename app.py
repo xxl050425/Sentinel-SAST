@@ -1,3 +1,6 @@
+import base64
+import hmac
+import io
 import os
 import shutil
 import tempfile
@@ -7,11 +10,16 @@ from pathlib import Path
 
 from flask import Flask, Response, jsonify, render_template, request
 
-from advanced_engine import CHUNK_SIZE, ENGINE_VERSION, MAX_UPLOAD_BYTES, scan_demo, scan_remote_url, scan_uploads
+from advanced_engine import CHUNK_SIZE, ENGINE_VERSION, EXTRA_RULES, MAX_FILES, MAX_UPLOAD_BYTES, scan_demo, scan_remote_url, scan_uploads
+from audit_engine import RULES
+from baseline_compare import compare_results
 from cve_catalog import CVE_CATALOG
+from model_config import ModelConfigError, ModelConfigStore, maybe_review_pentest, maybe_review_scan, probe_model_config
+from pentest_review import PentestReviewError, pentest_terms, review_finding
 from report_formats import render_json_report, render_sarif_report, report_filename, validate_report_payload
 from scan_jobs import JobCapacityError, ScanJobStore
 from vulnerability_db import VULNERABILITY_DB
+from vulnerability_sources import known_source_summary
 from web_crawler import scan_website
 
 
@@ -28,6 +36,7 @@ app.logger.addHandler(file_handler)
 app.logger.setLevel("INFO")
 
 SCAN_JOBS = ScanJobStore(log_dir / "scan_jobs")
+MODEL_CONFIG = ModelConfigStore(log_dir / "model_config.json")
 job_input_dir = log_dir / "job_inputs"
 job_input_dir.mkdir(exist_ok=True)
 
@@ -62,6 +71,133 @@ class _StagedUpload:
     def __init__(self, filename: str, path: Path) -> None:
         self.filename = filename
         self.stream = _LazyStagedStream(path)
+
+
+class _MemoryUpload:
+    def __init__(self, filename: str, data: bytes) -> None:
+        self.filename = filename
+        self.stream = io.BytesIO(data)
+
+
+def _api_error(message: str, status: int = 400):
+    return jsonify({"ok": False, "error": message}), status
+
+
+def _check_api_auth():
+    token = os.environ.get("SENTINEL_API_TOKEN", "").strip()
+    if not token:
+        return None
+    provided = request.headers.get("X-Sentinel-Token", "").strip()
+    auth = request.headers.get("Authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        provided = auth.split(None, 1)[1].strip()
+    if not hmac.compare_digest(provided, token):
+        return _api_error("API token 无效或缺失", 401)
+    return None
+
+
+def _bool_from_json(value, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "y", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "n", "off", ""}:
+            return False
+    raise ValueError("布尔参数必须是 true/false、1/0 或 yes/no")
+
+
+def _api_job_response(job: dict):
+    return jsonify({
+        "ok": True,
+        "job": job,
+        "jobId": job.get("jobId"),
+        "statusUrl": "/api/v1/jobs/%s" % job.get("jobId"),
+        "resultUrl": "/api/v1/jobs/%s/result" % job.get("jobId"),
+        "cancelUrl": "/api/v1/jobs/%s/cancel" % job.get("jobId"),
+    }), 202
+
+
+def _inline_sources_from_payload(data: dict):
+    files = data.get("files")
+    if not isinstance(files, list) or not files:
+        raise ValueError("inline 审计需要提供 files 数组")
+    if len(files) > MAX_FILES:
+        raise ValueError("API 提交文件数量超过平台上限 %d" % MAX_FILES)
+    prepared = []
+    total = 0
+    for index, item in enumerate(files):
+        if not isinstance(item, dict):
+            raise ValueError("files[%d] 必须是对象" % index)
+        filename = str(item.get("filename") or item.get("name") or "source-%d.txt" % index)
+        content = item.get("content", "")
+        if item.get("base64") is True or str(item.get("encoding", "")).lower() == "base64":
+            if not isinstance(content, str):
+                raise ValueError("%s 的 content 必须是 base64 字符串" % filename)
+            try:
+                payload = base64.b64decode(content.encode("ascii"), validate=True)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("%s 的 base64 内容无效" % filename) from exc
+        else:
+            if not isinstance(content, str):
+                raise ValueError("%s 的 content 必须是字符串" % filename)
+            charset = item.get("charset") or "utf-8"
+            if not isinstance(charset, str):
+                raise ValueError("%s 的 charset 必须是字符串" % filename)
+            try:
+                payload = content.encode(charset)
+            except (LookupError, UnicodeError) as exc:
+                raise ValueError("%s 的 charset 无效或内容无法编码" % filename) from exc
+        total += len(payload)
+        if total > MAX_UPLOAD_BYTES:
+            raise ValueError("API 提交源码超过平台大小限制")
+        prepared.append((filename, payload))
+    return prepared
+
+
+def _uploads_from_memory(prepared):
+    return [_MemoryUpload(filename, payload) for filename, payload in prepared]
+
+
+def _unwrap_api_scan_result(candidate):
+    if isinstance(candidate, dict) and isinstance(candidate.get("result"), dict) and not isinstance(candidate.get("findings"), list):
+        return candidate["result"]
+    return candidate
+
+
+def _with_model_audit_review(result: dict) -> dict:
+    if not isinstance(result, dict) or app.config.get("TESTING"):
+        return result
+    model_review = maybe_review_scan(MODEL_CONFIG.load(include_secret=True), result)
+    if model_review:
+        result["modelReview"] = model_review
+    return result
+
+
+def _with_model_pentest_review(scan_result: dict, review: dict) -> dict:
+    if not isinstance(review, dict) or app.config.get("TESTING"):
+        return review
+    model_review = maybe_review_pentest(MODEL_CONFIG.load(include_secret=True), scan_result, review)
+    if model_review:
+        review["modelReview"] = model_review
+    return review
+
+
+def _engine_status() -> dict:
+    dynamic_rules = int(VULNERABILITY_DB.status().get("dynamicRules", 0) or 0)
+    built_in_rules = len(RULES) + len(EXTRA_RULES)
+    return {
+        "name": "Sentinel SAST",
+        "version": ENGINE_VERSION,
+        "rules": built_in_rules + dynamic_rules,
+        "builtInRules": built_in_rules,
+        "dynamicRules": dynamic_rules,
+    }
 
 
 def _remove_tree(path: Path) -> None:
@@ -104,7 +240,7 @@ def _upload_job_runner(root: Path, staged, online: bool):
     def run(progress, cancelled):
         uploads = [_StagedUpload(filename, path) for filename, path in staged]
         try:
-            return scan_uploads(uploads, online=online, progress=progress, cancelled=cancelled)
+            return _with_model_audit_review(scan_uploads(uploads, online=online, progress=progress, cancelled=cancelled))
         finally:
             for upload in uploads:
                 upload.stream.close()
@@ -122,8 +258,10 @@ def health():
         "ok": True,
         "service": "Sentinel SAST",
         "version": ENGINE_VERSION,
+        "engine": _engine_status(),
         "vulnerabilityDb": VULNERABILITY_DB.status(),
         "cveCatalog": CVE_CATALOG.status(),
+        "modelConfig": MODEL_CONFIG.load(include_secret=False),
     })
 
 
@@ -186,7 +324,7 @@ def start_upload_scan_job():
     root = None
     try:
         root, staged = _stage_uploads(uploaded)
-        online = request.form.get("online", "1") != "0"
+        online = _bool_from_json(request.form.get("online"), True)
         label = uploaded[0].filename or "本地源码"
         if len(uploaded) > 1:
             label = "%s 等 %d 个文件" % (label, len(uploaded))
@@ -222,16 +360,19 @@ def start_remote_scan_job():
     if branch is not None and not isinstance(branch, str):
         return jsonify({"error": "分支或标签必须是字符串"}), 400
     try:
+        online = _bool_from_json(data.get("online"), True)
         job = SCAN_JOBS.submit(
             "remote", url,
-            lambda progress, cancelled: scan_remote_url(
-                url, branch=branch, online=data.get("online", True) is not False,
+            lambda progress, cancelled: _with_model_audit_review(scan_remote_url(
+                url, branch=branch, online=online,
                 progress=progress, cancelled=cancelled,
-            ),
+            )),
         )
         return jsonify(job), 202
     except JobCapacityError as exc:
         return jsonify({"error": str(exc)}), 429
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.route("/api/jobs/scan-web", methods=["POST"])
@@ -244,17 +385,19 @@ def start_website_scan_job():
         return jsonify({"error": "请输入需要深度采集的网站网址"}), 400
     try:
         max_pages = int(data.get("maxPages", 30))
+        include_third_party = _bool_from_json(data.get("includeThirdParty"), True)
+        online = _bool_from_json(data.get("online"), True)
     except (TypeError, ValueError):
-        return jsonify({"error": "最多页面必须是 1 到 100 的整数"}), 400
+        return jsonify({"error": "最多页面必须是 1 到 100 的整数，布尔参数必须使用 true/false"}), 400
     try:
         job = SCAN_JOBS.submit(
             "website", url,
-            lambda progress, cancelled: scan_website(
+            lambda progress, cancelled: _with_model_audit_review(scan_website(
                 url, max_pages=max_pages,
-                include_third_party=data.get("includeThirdParty", True) is not False,
-                online=data.get("online", True) is not False,
+                include_third_party=include_third_party,
+                online=online,
                 progress=progress, cancelled=cancelled,
-            ),
+            )),
         )
         return jsonify(job), 202
     except JobCapacityError as exc:
@@ -266,7 +409,7 @@ def start_demo_scan_job():
     try:
         job = SCAN_JOBS.submit(
             "demo", "内置漏洞样例",
-            lambda progress, cancelled: scan_demo(progress=progress, cancelled=cancelled),
+            lambda progress, cancelled: _with_model_audit_review(scan_demo(progress=progress, cancelled=cancelled)),
         )
         return jsonify(job), 202
     except JobCapacityError as exc:
@@ -279,8 +422,8 @@ def scan():
         uploaded = request.files.getlist("files")
         if not uploaded:
             raise ValueError("请选择源码文件、目录或压缩包")
-        online = request.form.get("online", "1") != "0"
-        return jsonify(scan_uploads(uploaded, online=online))
+        online = _bool_from_json(request.form.get("online"), True)
+        return jsonify(_with_model_audit_review(scan_uploads(uploaded, online=online)))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
@@ -290,18 +433,18 @@ def scan():
 
 @app.route("/api/demo-scan", methods=["POST"])
 def demo_scan():
-    return jsonify(scan_demo())
+    return jsonify(_with_model_audit_review(scan_demo()))
 
 
 @app.route("/api/scan-url", methods=["POST"])
 def scan_url():
     try:
         data = request.get_json(silent=True) or {}
-        return jsonify(scan_remote_url(
+        return jsonify(_with_model_audit_review(scan_remote_url(
             data.get("url", ""),
             branch=data.get("branch"),
-            online=data.get("online", True) is not False,
-        ))
+            online=_bool_from_json(data.get("online"), True),
+        )))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
@@ -313,12 +456,12 @@ def scan_url():
 def scan_web():
     try:
         data = request.get_json(silent=True) or {}
-        return jsonify(scan_website(
+        return jsonify(_with_model_audit_review(scan_website(
             data.get("url", ""),
             max_pages=int(data.get("maxPages", 30)),
-            include_third_party=data.get("includeThirdParty", True) is not False,
-            online=data.get("online", True) is not False,
-        ))
+            include_third_party=_bool_from_json(data.get("includeThirdParty"), True),
+            online=_bool_from_json(data.get("online"), True),
+        )))
     except (ValueError, TypeError) as exc:
         return jsonify({"error": str(exc)}), 400
     except Exception as exc:
@@ -329,6 +472,11 @@ def scan_web():
 @app.route("/api/vulndb/status", methods=["GET"])
 def vulnerability_db_status():
     return jsonify(VULNERABILITY_DB.status())
+
+
+@app.route("/api/vulndb/sources", methods=["GET"])
+def vulnerability_db_sources():
+    return jsonify(known_source_summary(VULNERABILITY_DB.configured_feeds()))
 
 
 @app.route("/api/vulndb/update", methods=["POST"])
@@ -356,6 +504,328 @@ def cve_search():
 def cve_sync():
     data = request.get_json(silent=True) or {}
     return jsonify(CVE_CATALOG.start_sync(full=data.get("mode") == "full")), 202
+
+
+@app.route("/api/model-config", methods=["GET"])
+def model_config_status():
+    return jsonify({"ok": True, "config": MODEL_CONFIG.load(include_secret=False)})
+
+
+@app.route("/api/model-config", methods=["POST"])
+def model_config_save():
+    try:
+        config = MODEL_CONFIG.save(request.get_json(silent=True) or {})
+        return jsonify({"ok": True, "config": config})
+    except ModelConfigError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        app.logger.exception("model config save failed")
+        return jsonify({"ok": False, "error": "模型配置保存失败：%s" % exc}), 500
+
+
+@app.route("/api/model-config/test", methods=["POST"])
+def model_config_test():
+    try:
+        return jsonify(probe_model_config(MODEL_CONFIG.load(include_secret=True)))
+    except ModelConfigError as exc:
+        return jsonify({"ok": False, "error": str(exc), "config": MODEL_CONFIG.load(include_secret=False)}), 400
+    except Exception as exc:
+        app.logger.exception("model config probe failed")
+        return jsonify({"ok": False, "error": "模型 API 连通性检查失败：%s" % exc, "config": MODEL_CONFIG.load(include_secret=False)}), 502
+
+
+@app.route("/api/v1/capabilities", methods=["GET"])
+def api_v1_capabilities():
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    return jsonify({
+        "ok": True,
+        "service": "Sentinel SAST",
+        "version": ENGINE_VERSION,
+        "auth": {
+            "required": bool(os.environ.get("SENTINEL_API_TOKEN", "").strip()),
+            "headers": ["Authorization: Bearer <token>", "X-Sentinel-Token: <token>"],
+        },
+        "auditModes": ["inline", "url", "website", "demo"],
+        "vulnerabilitySources": known_source_summary(VULNERABILITY_DB.configured_feeds()),
+        "modelApi": MODEL_CONFIG.load(include_secret=False),
+        "pentestReview": {
+            "safeOnly": True,
+            "terms": pentest_terms(),
+            "dynamicProbe": "HEAD only; no exploit payload; no response body retention",
+        },
+        "limits": {
+            "maxUploadBytes": MAX_UPLOAD_BYTES,
+            "maxInlineFiles": MAX_FILES,
+        },
+        "endpoints": {
+            "audit": "/api/v1/audit",
+            "jobStatus": "/api/v1/jobs/<jobId>",
+            "jobResult": "/api/v1/jobs/<jobId>/result",
+            "jobCancel": "/api/v1/jobs/<jobId>/cancel",
+            "vulnerabilitySources": "/api/v1/vulndb/sources",
+            "modelConfig": "/api/v1/model-config",
+            "modelConfigTest": "/api/v1/model-config/test",
+            "pentestReview": "/api/v1/pentest/review",
+        },
+    })
+
+
+@app.route("/api/v1/vulndb/sources", methods=["GET"])
+def api_v1_vulndb_sources():
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    return jsonify({"ok": True, "sources": known_source_summary(VULNERABILITY_DB.configured_feeds())})
+
+
+@app.route("/api/v1/model-config", methods=["GET", "POST"])
+def api_v1_model_config():
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    if request.method == "GET":
+        return jsonify({"ok": True, "config": MODEL_CONFIG.load(include_secret=False)})
+    try:
+        return jsonify({"ok": True, "config": MODEL_CONFIG.save(request.get_json(silent=True) or {})})
+    except ModelConfigError as exc:
+        return _api_error(str(exc), 400)
+    except Exception as exc:
+        app.logger.exception("api v1 model config save failed")
+        return _api_error("模型配置保存失败：%s" % exc, 500)
+
+
+@app.route("/api/v1/model-config/test", methods=["POST"])
+def api_v1_model_config_test():
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    try:
+        return jsonify(probe_model_config(MODEL_CONFIG.load(include_secret=True)))
+    except ModelConfigError as exc:
+        return _api_error(str(exc), 400)
+    except Exception as exc:
+        app.logger.exception("api v1 model config probe failed")
+        return _api_error("模型 API 连通性检查失败：%s" % exc, 502)
+
+
+@app.route("/api/v1/audit", methods=["POST"])
+def api_v1_audit():
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return _api_error("请求体必须是 JSON 对象")
+    try:
+        mode = str(data.get("mode") or "inline").lower()
+        async_requested = _bool_from_json(data.get("async"), True)
+        online = _bool_from_json(data.get("online"), os.environ.get("SENTINEL_OFFLINE", "0") != "1")
+        if mode == "inline":
+            prepared = _inline_sources_from_payload(data)
+            label = str(data.get("label") or prepared[0][0] or "API inline audit")[:240]
+            if async_requested:
+                job = SCAN_JOBS.submit(
+                    "api-inline",
+                    label,
+                    lambda progress, cancelled: _with_model_audit_review(scan_uploads(
+                        _uploads_from_memory(prepared), online=online, progress=progress, cancelled=cancelled,
+                    )),
+                )
+                return _api_job_response(job)
+            result = _with_model_audit_review(scan_uploads(_uploads_from_memory(prepared), online=online))
+            return jsonify({"ok": True, "result": result})
+        if mode == "url":
+            url = str(data.get("url") or "")
+            branch = data.get("branch")
+            if async_requested:
+                job = SCAN_JOBS.submit(
+                    "api-url",
+                    url,
+                    lambda progress, cancelled: _with_model_audit_review(scan_remote_url(
+                        url, branch=branch, online=online, progress=progress, cancelled=cancelled,
+                    )),
+                )
+                return _api_job_response(job)
+            return jsonify({"ok": True, "result": _with_model_audit_review(scan_remote_url(url, branch=branch, online=online))})
+        if mode == "website":
+            url = str(data.get("url") or "")
+            max_pages = int(data.get("maxPages", 30))
+            include_third_party = _bool_from_json(data.get("includeThirdParty"), True)
+            if async_requested:
+                job = SCAN_JOBS.submit(
+                    "api-website",
+                    url,
+                    lambda progress, cancelled: _with_model_audit_review(scan_website(
+                        url,
+                        max_pages=max_pages,
+                        include_third_party=include_third_party,
+                        online=online,
+                        progress=progress,
+                        cancelled=cancelled,
+                    )),
+                )
+                return _api_job_response(job)
+            return jsonify({"ok": True, "result": _with_model_audit_review(scan_website(
+                url, max_pages=max_pages, include_third_party=include_third_party, online=online,
+            ))})
+        if mode == "demo":
+            if async_requested:
+                job = SCAN_JOBS.submit(
+                    "api-demo",
+                    "API demo scan",
+                    lambda progress, cancelled: _with_model_audit_review(scan_demo(progress=progress, cancelled=cancelled)),
+                )
+                return _api_job_response(job)
+            return jsonify({"ok": True, "result": _with_model_audit_review(scan_demo())})
+        return _api_error("未知审计模式：%s" % mode)
+    except JobCapacityError as exc:
+        return _api_error(str(exc), 429)
+    except (ValueError, TypeError) as exc:
+        return _api_error(str(exc), 400)
+    except Exception as exc:
+        app.logger.exception("api v1 audit failed")
+        return _api_error("API 审计失败：%s" % exc, 500)
+
+
+@app.route("/api/v1/jobs/<job_id>", methods=["GET"])
+def api_v1_job_status(job_id):
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    job = SCAN_JOBS.get(job_id)
+    if not job:
+        return _api_error("扫描任务不存在", 404)
+    return jsonify({"ok": True, "job": job})
+
+
+@app.route("/api/v1/jobs/<job_id>/result", methods=["GET"])
+def api_v1_job_result(job_id):
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    job = SCAN_JOBS.get(job_id)
+    if not job:
+        return _api_error("扫描任务不存在", 404)
+    if job.get("status") != "completed":
+        return jsonify({"ok": False, "error": "扫描尚未完成", "job": job}), 409
+    result = SCAN_JOBS.result(job_id)
+    if result is None:
+        return _api_error("扫描结果不可用", 410)
+    return jsonify({"ok": True, "result": result})
+
+
+@app.route("/api/v1/jobs/<job_id>/cancel", methods=["POST"])
+def api_v1_job_cancel(job_id):
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    job = SCAN_JOBS.cancel(job_id)
+    if not job:
+        return _api_error("扫描任务不存在", 404)
+    status = 202 if job.get("status") == "cancelling" else 200
+    return jsonify({"ok": True, "job": job}), status
+
+
+def _result_from_compare_payload(data: dict, payload_key: str, job_key: str):
+    payload = data.get(payload_key)
+    if isinstance(payload, dict):
+        return payload, None
+    job_id = data.get(job_key)
+    if isinstance(job_id, str) and job_id.strip():
+        result = SCAN_JOBS.result(job_id)
+        if result is None:
+            return None, (jsonify({"error": "%s 对应的扫描结果不可用" % job_key}), 404)
+        return result, None
+    return None, (jsonify({"error": "请提供 %s 或 %s" % (payload_key, job_key)}), 400)
+
+
+@app.route("/api/compare", methods=["POST"])
+def compare_scan_results():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "请求体必须是 JSON 对象"}), 400
+    current, error = _result_from_compare_payload(data, "current", "currentJobId")
+    if error:
+        return error
+    baseline, error = _result_from_compare_payload(data, "baseline", "baselineJobId")
+    if error:
+        return error
+    try:
+        return jsonify(compare_results(current, baseline))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/pentest/terms", methods=["GET"])
+def pentest_review_terms():
+    return jsonify(pentest_terms())
+
+
+@app.route("/api/pentest/review", methods=["POST"])
+def pentest_review():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "请求体必须是 JSON 对象"}), 400
+    scan_result = data.get("scan")
+    if not isinstance(scan_result, dict):
+        job_id = data.get("jobId")
+        if isinstance(job_id, str) and job_id.strip():
+            scan_result = SCAN_JOBS.result(job_id)
+            if scan_result is None:
+                return jsonify({"error": "jobId 对应的扫描结果不可用"}), 404
+        else:
+            return jsonify({"error": "请提供 scan 扫描结果或 jobId"}), 400
+    try:
+        review = review_finding(
+            scan_result,
+            data.get("findingId", ""),
+            data.get("attestation", {}),
+            target_url=data.get("targetUrl") or None,
+        )
+        return jsonify(_with_model_pentest_review(scan_result, review))
+    except PentestReviewError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        app.logger.exception("safe pentest review failed")
+        return jsonify({"error": "安全渗透复核失败：%s" % exc}), 502
+
+
+@app.route("/api/v1/pentest/review", methods=["POST"])
+def api_v1_pentest_review():
+    auth_error = _check_api_auth()
+    if auth_error:
+        return auth_error
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return _api_error("请求体必须是 JSON 对象")
+    scan_result = _unwrap_api_scan_result(data.get("scan") or data.get("auditResult"))
+    if not isinstance(scan_result, dict):
+        job_id = data.get("jobId")
+        if isinstance(job_id, str) and job_id.strip():
+            scan_result = SCAN_JOBS.result(job_id)
+            if scan_result is None:
+                return _api_error("jobId 对应的扫描结果不可用", 404)
+        else:
+            return _api_error("请提供 scan/auditResult 扫描结果或 jobId")
+    try:
+        review = review_finding(
+                scan_result,
+                data.get("findingId", ""),
+                data.get("attestation", {}),
+                target_url=data.get("targetUrl") or None,
+            )
+        return jsonify({"ok": True, "review": _with_model_pentest_review(scan_result, review)})
+    except PentestReviewError as exc:
+        return _api_error(str(exc), 400)
+    except ValueError as exc:
+        return _api_error(str(exc), 400)
+    except Exception as exc:
+        app.logger.exception("api v1 safe pentest review failed")
+        return _api_error("安全渗透复核失败：%s" % exc, 502)
 
 
 @app.route("/api/report", methods=["POST"])
@@ -386,9 +856,32 @@ def report():
         "",
         "> 说明：报告列出的是潜在漏洞与可验证利用点。是否真实可利用仍取决于输入可控性、调用链可达性、运行配置和部署权限。",
         "",
+    ]
+    baseline = data.get("baselineComparison")
+    if isinstance(baseline, dict) and isinstance(baseline.get("summary"), dict):
+        baseline_summary = baseline["summary"]
+        lines.extend([
+            "## 基线对比",
+            "",
+            "- 当前扫描：`%s`" % baseline.get("currentScanId", data.get("scanId", "N/A")),
+            "- 基线扫描：`%s`" % baseline.get("baselineScanId", "N/A"),
+            "- 对比结论：%s" % baseline_summary.get("status", "unknown"),
+            "- 新增 / 已修复 / 未变化：%s / %s / %s" % (
+                baseline_summary.get("new", 0),
+                baseline_summary.get("resolved", 0),
+                baseline_summary.get("unchanged", 0),
+            ),
+            "- 严重级别变化：%s，风险权重变化：%s，评分变化：%s" % (
+                baseline_summary.get("severityChanged", 0),
+                baseline_summary.get("riskWeightDelta", "N/A"),
+                baseline_summary.get("scoreDelta", "N/A"),
+            ),
+            "",
+        ])
+    lines.extend([
         "## 漏洞明细",
         "",
-    ]
+    ])
     for index, item in enumerate(findings, 1):
         exploit = item.get("exploit", {})
         kev = item.get("kev") or {}
@@ -428,6 +921,25 @@ def report():
                     "   - 成功判据：%s" % step.get("expected", ""),
                 ])
             lines.append("")
+        review = item.get("pentestReview") if isinstance(item.get("pentestReview"), dict) else {}
+        if review:
+            conclusion = review.get("conclusion", {}) if isinstance(review.get("conclusion"), dict) else {}
+            static_review = review.get("staticReview", {}) if isinstance(review.get("staticReview"), dict) else {}
+            dynamic_review = review.get("dynamicReview", {}) if isinstance(review.get("dynamicReview"), dict) else {}
+            lines.extend([
+                "#### 安全渗透复核",
+                "",
+                "- 复核编号：`%s`" % review.get("reviewId", "N/A"),
+                "- 结论 / 置信度：%s / %s" % (conclusion.get("verdict", "N/A"), conclusion.get("confidence", "N/A")),
+                "- 二次审计评分：%s" % static_review.get("score", "N/A"),
+                "- 动态动作：%s；发送利用载荷：%s；保留响应正文：%s" % (
+                    dynamic_review.get("mode", "not_requested"),
+                    "是" if dynamic_review.get("payloadSent") else "否",
+                    "是" if dynamic_review.get("bodyRetained") else "否",
+                ),
+                "- 说明：%s" % conclusion.get("summary", ""),
+                "",
+            ])
         for title, key in (
             ("确认成功判据", "successIndicators"),
             ("当前尚缺证据", "missingEvidence"),

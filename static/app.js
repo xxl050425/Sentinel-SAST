@@ -2,13 +2,17 @@ const state = {
   result: null,
   view: 'overview',
   selectedId: null,
-  filters: { query: '', severity: 'all', language: 'all', type: 'all' },
+  filters: { query: '', severity: 'all', language: 'all', type: 'all', delta: 'all' },
   scanning: false,
   activeJobId: null,
   cancelRequested: false,
   cvePoll: null,
   jobs: [],
   historyPoll: null,
+  baselineKeys: null,
+  pentestReviews: {},
+  health: null,
+  modelConfig: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -44,15 +48,30 @@ async function checkHealth() {
     const response = await fetch('/api/health');
     if (!response.ok) throw new Error();
     const data = await response.json();
+    state.health = data;
+    if (data.modelConfig) state.modelConfig = data.modelConfig;
     const db = data.vulnerabilityDb || {};
     const cve = data.cveCatalog || {};
     status.innerHTML = `<i></i>引擎在线 · v${escapeHtml(data.version)}`;
     const sideVersion = $('#sideEngineVersion');
     if (sideVersion) sideVersion.textContent = `在线 · v${data.version} · CVE ${formatNumber(cve.cves || 0)}`;
     status.classList.remove('offline');
+    if (state.view === 'rules' && !state.result) renderRulesV2();
   } catch (_) {
     status.innerHTML = '<i></i>引擎离线';
     status.classList.add('offline');
+  }
+}
+
+async function loadModelConfig({ quiet = true } = {}) {
+  try {
+    const response = await fetch('/api/model-config', { cache: 'no-store' });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || '模型配置读取失败');
+    state.modelConfig = data.config || {};
+    if (state.view === 'rules') renderRulesV2();
+  } catch (error) {
+    if (!quiet) toast(error.message || '模型配置读取失败');
   }
 }
 
@@ -68,7 +87,9 @@ function resetScan() {
   }
   state.result = null;
   state.selectedId = null;
-  state.filters = { query: '', severity: 'all', language: 'all', type: 'all' };
+  state.filters = { query: '', severity: 'all', language: 'all', type: 'all', delta: 'all' };
+  state.baselineKeys = null;
+  state.pentestReviews = {};
   $('#exportMenuWrap').classList.add('hidden');
   $('#navFindingCount').classList.add('hidden');
   $('#selectionSummary').classList.add('hidden');
@@ -273,8 +294,56 @@ function openFilePicker(directory) {
   input.click();
 }
 
+function findingCompareKey(item) {
+  return item?.comparisonKey || item?.trackingKey || item?.id || '';
+}
+
+function buildCompareKeySet(items) {
+  return new Set((items || []).map(findingCompareKey).filter(Boolean));
+}
+
+function applyBaselineComparison(comparison) {
+  if (!state.result || !comparison) return;
+  state.result.baselineComparison = comparison;
+  state.baselineKeys = {
+    new: buildCompareKeySet(comparison.newFindings),
+    unchanged: buildCompareKeySet(comparison.unchangedFindings),
+    severityChanged: buildCompareKeySet((comparison.severityChanged || []).map(item => item.finding)),
+  };
+}
+
+function baselineStateForFinding(item) {
+  if (!state.baselineKeys || !item) return null;
+  const key = findingCompareKey(item);
+  if (state.baselineKeys.new.has(key)) return 'new';
+  if (state.baselineKeys.severityChanged.has(key)) return 'changed';
+  if (state.baselineKeys.unchanged.has(key)) return 'unchanged';
+  return null;
+}
+
+const pentestTerms = [
+  ['no_webshell_malware', '禁止上传 webshell、木马、病毒等恶意程序'],
+  ['no_system_data_access', '禁止利用任何漏洞获取系统数据'],
+  ['no_business_impact', '禁止任何测试行为影响系统业务正常运行'],
+  ['no_private_retention', '禁止私自保留漏洞信息及厂商数据信息'],
+];
+
+const pentestVerdictNames = {
+  known_vulnerability_confirmed: '公开漏洞命中',
+  likely_true_positive: '大概率正确',
+  plausible_needs_runtime_context: '需要运行时上下文',
+  inconclusive: '证据不足',
+  likely_false_positive: '疑似误报',
+};
+
 function showResults(data) {
   state.result = data;
+  state.baselineKeys = null;
+  state.pentestReviews = {};
+  (data.findings || []).forEach(item => {
+    if (item.pentestReview) state.pentestReviews[item.id] = item.pentestReview;
+  });
+  if (data.baselineComparison) applyBaselineComparison(data.baselineComparison);
   state.selectedId = data.findings[0]?.id || null;
   $('#exportMenuWrap').classList.remove('hidden');
   const navCount = $('#navFindingCount');
@@ -315,7 +384,7 @@ function renderJobHistory() {
           <div class="job-summary">${escapeHtml(summaryText)}</div>
           <time>${escapeHtml(job.createdAt || '')}</time>
           <div class="job-actions">
-            ${job.status === 'completed' ? '<button class="button secondary" data-job-action="view" type="button">查看</button>' : ''}
+            ${job.status === 'completed' ? '<button class="button secondary" data-job-action="view" type="button">查看</button>' + (state.result && state.result.jobId !== job.jobId ? '<button class="button secondary" data-job-action="compare" type="button">设为基线</button>' : '') : ''}
             ${active ? '<button class="button secondary" data-job-action="cancel" type="button">取消</button>' : '<button class="icon-button danger" data-job-action="delete" type="button" title="删除记录" aria-label="删除记录"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 15H6L5 6M10 11v6M14 11v6"/></svg></button>'}
           </div>
         </article>`;
@@ -373,6 +442,21 @@ async function handleJobAction(jobId, action) {
       showResults(data);
       return;
     }
+    if (action === 'compare') {
+      if (!state.result) return toast('请先打开当前扫描结果，再选择一个历史记录作为基线');
+      const response = await fetch('/api/compare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current: state.result, baselineJobId: jobId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || '基线对比失败');
+      applyBaselineComparison(data);
+      renderAll();
+      switchView('overview');
+      toast(`已与基线 ${job.jobId} 对比：新增 ${data.summary.new}，已修复 ${data.summary.resolved}`);
+      return;
+    }
     if (action === 'cancel') {
       const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
       const data = await response.json().catch(() => ({}));
@@ -405,6 +489,13 @@ function headerHtml(title, subtitle = '静态代码安全扫描结果') {
     </div>`;
 }
 
+function standaloneHeaderHtml(title, subtitle = '平台配置与接入能力') {
+  return `<div class="result-head">
+    <div><p>${escapeHtml(subtitle)}</p><h1>${escapeHtml(title)}</h1></div>
+    <div class="scan-meta"><span>引擎 <b>${escapeHtml(state.health?.version || '2.2.0-dev')}</b></span></div>
+  </div>`;
+}
+
 function scoreLabel(score) {
   if (score >= 90) return '风险可控';
   if (score >= 70) return '需要关注';
@@ -419,12 +510,37 @@ function metricHtml(severity, count) {
   </div>`;
 }
 
+function baselineSummaryHtml() {
+  const comparison = state.result?.baselineComparison;
+  if (!comparison?.summary) return '';
+  const summary = comparison.summary;
+  const scoreDelta = summary.scoreDelta === null || summary.scoreDelta === undefined
+    ? 'N/A'
+    : `${summary.scoreDelta > 0 ? '+' : ''}${summary.scoreDelta}`;
+  const newCritical = summary.newBySeverity?.critical || 0;
+  const newHigh = summary.newBySeverity?.high || 0;
+  return `<section class="baseline-panel ${escapeHtml(summary.status || 'changed')}">
+    <div>
+      <p>基线对比</p>
+      <h2>${escapeHtml(comparison.baselineScanId)} → ${escapeHtml(comparison.currentScanId)}</h2>
+      <span>状态：${escapeHtml(summary.status)} · 风险权重变化 ${escapeHtml(summary.riskWeightDelta)} · 评分变化 ${escapeHtml(scoreDelta)}</span>
+    </div>
+    <div class="baseline-metrics">
+      <b><strong>${formatNumber(summary.new)}</strong><span>新增</span></b>
+      <b><strong>${formatNumber(summary.resolved)}</strong><span>已修复</span></b>
+      <b><strong>${formatNumber(summary.unchanged)}</strong><span>未变化</span></b>
+      <b><strong>${formatNumber(summary.severityChanged)}</strong><span>级别变化</span></b>
+    </div>
+    ${(newCritical || newHigh) ? `<div class="baseline-alert">新增严重 ${newCritical} / 高危 ${newHigh}，建议优先复核后再发布。</div>` : ''}
+  </section>`;
+}
+
 function renderOverview() {
   const data = state.result;
   const s = data.summary;
   const maxLines = Math.max(...data.languages.map(item => item.lines), 1);
   const recent = data.findings.slice(0, 6);
-  $('#overviewView').innerHTML = `${headerHtml('审计结果总览')}
+  $('#overviewView').innerHTML = `${headerHtml('审计结果总览')}${baselineSummaryHtml()}
     <section class="score-panel">
       <div class="score-block">
         <div class="score-ring" style="--score-angle:${data.score * 3.6}deg"><div><strong>${data.score}</strong><span>/ 100</span></div></div>
@@ -467,23 +583,69 @@ function renderOverview() {
 }
 
 function filteredFindings() {
-  const { query, severity, language, type } = state.filters;
+  const { query, severity, language, type, delta } = state.filters;
   const needle = query.trim().toLowerCase();
   return state.result.findings.filter(item => {
     const matchesQuery = !needle || `${item.title} ${item.file} ${item.cwe} ${item.ruleId}`.toLowerCase().includes(needle);
     const matchesType = type === 'all' || (type === 'potential' && item.type === 'sast') ||
       (type === 'cve' && (item.cves?.length || item.type === 'dependency' || item.type === 'cve-cpe')) ||
       (type === 'kev' && item.knownExploited);
-    return matchesQuery && matchesType && (severity === 'all' || item.severity === severity) && (language === 'all' || item.language === language);
+    const baselineState = baselineStateForFinding(item);
+    const matchesDelta = delta === 'all' || (delta === 'new' && baselineState === 'new') ||
+      (delta === 'changed' && baselineState === 'changed') ||
+      (delta === 'unchanged' && baselineState === 'unchanged');
+    return matchesQuery && matchesType && matchesDelta && (severity === 'all' || item.severity === severity) && (language === 'all' || item.language === language);
   });
 }
 
 function findingListHtml(items) {
   if (!items.length) return '<div class="no-results">没有符合当前筛选条件的漏洞</div>';
-  return items.map(item => `<button class="finding-card ${item.id === state.selectedId ? 'active' : ''}" data-id="${item.id}">
-    <div class="finding-card-top"><span class="severity-badge ${item.severity}">${severityNames[item.severity]}</span><small>${item.type === 'sast' ? '潜在漏洞' : (item.knownExploited ? 'CVE / KEV' : '已知 CVE')} · ${escapeHtml(item.ruleId)}</small></div>
+  return items.map(item => {
+    const delta = baselineStateForFinding(item);
+    const deltaBadge = delta ? `<span class="delta-badge ${delta}">${delta === 'new' ? '新增' : delta === 'changed' ? '级别变化' : '基线存在'}</span>` : '';
+    return `<button class="finding-card ${item.id === state.selectedId ? 'active' : ''}" data-id="${item.id}">
+    <div class="finding-card-top"><span class="severity-badge ${item.severity}">${severityNames[item.severity]}</span>${deltaBadge}<small>${item.type === 'sast' ? '潜在漏洞' : (item.knownExploited ? 'CVE / KEV' : '已知 CVE')} · ${escapeHtml(item.ruleId)}</small></div>
     <h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.file)}:${item.line}</p>
-  </button>`).join('');
+  </button>`;
+  }).join('');
+}
+
+function pentestReviewResultHtml(review) {
+  if (!review) return '<div id="pentestReviewResult" class="pentest-review-result muted">确认条款后可对该漏洞点执行无害渗透复核与二次审计。</div>';
+  const conclusion = review.conclusion || {};
+  const staticReview = review.staticReview || {};
+  const dynamicReview = review.dynamicReview || {};
+  const verdict = conclusion.verdict || staticReview.verdict || 'inconclusive';
+  const signals = (staticReview.signals || []).map(item => `<li class="${item.passed ? 'passed' : 'failed'}">${item.passed ? '✓' : '×'} ${escapeHtml(item.name)}</li>`).join('');
+  const nextActions = (conclusion.nextActions || []).map(item => `<li>${escapeHtml(item)}</li>`).join('');
+  return `<div id="pentestReviewResult" class="pentest-review-result">
+    <div class="pentest-result-head"><span class="pentest-verdict ${escapeHtml(verdict)}">${escapeHtml(pentestVerdictNames[verdict] || verdict)}</span><b>置信度：${escapeHtml(conclusion.confidence || staticReview.confidence || 'medium')}</b><small>${escapeHtml(review.reviewId || '')}</small></div>
+    <div class="pentest-result-grid">
+      <div><span>二次审计评分</span><strong>${escapeHtml(staticReview.score ?? 'N/A')}</strong></div>
+      <div><span>安全探测</span><strong>${escapeHtml(dynamicReview.mode || 'not_requested')}</strong></div>
+      <div><span>HTTP 状态</span><strong>${escapeHtml(dynamicReview.status ?? 'N/A')}</strong></div>
+      <div><span>保留正文</span><strong>${dynamicReview.bodyRetained ? '是' : '否'}</strong></div>
+    </div>
+    ${signals ? `<ul class="pentest-signals">${signals}</ul>` : ''}
+    <p>${escapeHtml(conclusion.summary || staticReview.rationale || '')}</p>
+    ${nextActions ? `<details class="pentest-next"><summary>安全后续复核建议</summary><ul>${nextActions}</ul></details>` : ''}
+  </div>`;
+}
+
+function pentestSectionHtml(item) {
+  const review = state.pentestReviews[item.id] || item.pentestReview;
+  return `<section class="detail-section pentest-section">
+    <h3>授权渗透复核</h3>
+    <p>复核只执行无害验证和漏洞点二次审计；默认不发送利用载荷、不上传文件、不读取或保留响应正文。</p>
+    <div class="pentest-terms">
+      ${pentestTerms.map(([id, text]) => `<label><input type="checkbox" data-pentest-term="${id}">${escapeHtml(text)}</label>`).join('')}
+    </div>
+    <div class="pentest-controls">
+      <input id="pentestTargetUrl" type="url" placeholder="可选：授权目标 URL，仅执行 HEAD 可达性探测">
+      <button id="pentestReviewButton" class="button primary" type="button" data-finding-id="${escapeHtml(item.id)}">开始安全复核</button>
+    </div>
+    ${pentestReviewResultHtml(review)}
+  </section>`;
 }
 
 function findingDetailHtml(item) {
@@ -502,8 +664,10 @@ function findingDetailHtml(item) {
   const missingEvidence = (exploit.missingEvidence || []).map(value => `<li>${escapeHtml(value)}</li>`).join('');
   const exploitabilityClass = (exploit.missingEvidence || []).length ? 'candidate' : 'likely';
   const references = (item.references || []).map(url => `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${escapeHtml(url)}</a>`).join('<br>');
+  const delta = baselineStateForFinding(item);
+  const deltaLabel = delta === 'new' ? '基线新增' : delta === 'changed' ? '严重级别变化' : delta === 'unchanged' ? '基线已存在' : '';
   return `<div class="detail-head">
-      <div class="detail-head-top"><span class="severity-badge ${item.severity}">${severityNames[item.severity]}</span><div class="detail-tags"><span class="detail-tag">${escapeHtml(item.cwe)}</span><span class="detail-tag">置信度 ${escapeHtml(item.confidence)}</span>${item.cvss ? `<span class="detail-tag">CVSS ${escapeHtml(item.cvss)}</span>` : ''}${item.knownExploited ? '<span class="detail-tag kev-tag">CISA KEV 在野利用</span>' : ''}</div></div>
+      <div class="detail-head-top"><span class="severity-badge ${item.severity}">${severityNames[item.severity]}</span><div class="detail-tags"><span class="detail-tag">${escapeHtml(item.cwe)}</span><span class="detail-tag">置信度 ${escapeHtml(item.confidence)}</span>${deltaLabel ? `<span class="detail-tag delta-tag ${delta}">${escapeHtml(deltaLabel)}</span>` : ''}${item.cvss ? `<span class="detail-tag">CVSS ${escapeHtml(item.cvss)}</span>` : ''}${item.knownExploited ? '<span class="detail-tag kev-tag">CISA KEV 在野利用</span>' : ''}</div></div>
       <h2>${escapeHtml(item.title)}</h2><div class="detail-path">${escapeHtml(item.file)}:${item.line}</div>
     </div>
     <div class="detail-body">
@@ -528,6 +692,7 @@ function findingDetailHtml(item) {
           <div class="wide boundary-note"><span>结论边界</span><p>${escapeHtml(exploit.boundary || exploit.verification || '')}</p></div>
         </div>
       </section>
+      ${pentestSectionHtml(item)}
       <section class="detail-section remediation"><h3>修复建议</h3><p>${escapeHtml(item.remediation)}</p></section>
       ${kev ? `<section class="detail-section kev-section"><h3>CISA 已知在野利用</h3><p><b>${escapeHtml(kev.vendor || '')} ${escapeHtml(kev.product || '')}</b><br>${escapeHtml(kev.requiredAction || '')}<br>整改期限：${escapeHtml(kev.dueDate || '未指定')} · 勒索利用：${escapeHtml(kev.ransomware || '未知')}</p></section>` : ''}
       ${references ? `<section class="detail-section reference-list"><h3>漏洞公告</h3><p>${references}</p></section>` : ''}
@@ -551,15 +716,18 @@ function renderFindings(preserveControls = false) {
         </select>
         <select id="languageFilter" aria-label="代码语言"><option value="all">全部语言</option>${languages.map(lang => `<option value="${escapeHtml(lang)}">${escapeHtml(lang)}</option>`).join('')}</select>
         <select id="typeFilter" aria-label="漏洞类型"><option value="all">全部类型</option><option value="potential">潜在代码漏洞</option><option value="cve">已知 CVE</option><option value="kev">CISA KEV 在野利用</option></select>
+        <select id="deltaFilter" aria-label="基线状态"><option value="all">全部基线状态</option><option value="new">仅新增</option><option value="changed">级别变化</option><option value="unchanged">基线已存在</option></select>
       </div>
       <div class="finding-layout"><div id="findingList" class="finding-list"></div><article id="findingDetail" class="finding-detail"></article></div>`;
     $('#severityFilter').value = state.filters.severity;
     $('#languageFilter').value = state.filters.language;
     $('#typeFilter').value = state.filters.type;
+    $('#deltaFilter').value = state.filters.delta;
     $('#findingSearch').addEventListener('input', event => { state.filters.query = event.target.value; updateFindingContent(); });
     $('#severityFilter').addEventListener('change', event => { state.filters.severity = event.target.value; updateFindingContent(); });
     $('#languageFilter').addEventListener('change', event => { state.filters.language = event.target.value; updateFindingContent(); });
     $('#typeFilter').addEventListener('change', event => { state.filters.type = event.target.value; updateFindingContent(); });
+    $('#deltaFilter').addEventListener('change', event => { state.filters.delta = event.target.value; updateFindingContent(); });
   }
   updateFindingContent();
 }
@@ -573,6 +741,52 @@ function updateFindingContent() {
     state.selectedId = card.dataset.id;
     updateFindingContent();
   }));
+  bindPentestReview();
+}
+
+function bindPentestReview() {
+  const button = $('#pentestReviewButton');
+  if (!button || !state.result) return;
+  button.addEventListener('click', async () => {
+    const findingId = button.dataset.findingId;
+    const finding = state.result.findings.find(item => item.id === findingId);
+    if (!finding) return toast('未找到要复核的漏洞点');
+    const attestation = {};
+    pentestTerms.forEach(([id]) => {
+      attestation[id] = Boolean($(`[data-pentest-term="${id}"]`)?.checked);
+    });
+    const missing = pentestTerms.filter(([id]) => !attestation[id]).map(([, text]) => text);
+    if (missing.length) return toast('请先确认全部安全约束后再开始复核', 5000);
+    const targetUrl = $('#pentestTargetUrl')?.value.trim();
+    button.disabled = true;
+    button.textContent = '复核中...';
+    const resultRoot = $('#pentestReviewResult');
+    if (resultRoot) resultRoot.innerHTML = '正在执行无害二次审计，若填写了 URL 仅发送 HEAD 可达性探测...';
+    try {
+      const response = await fetch('/api/pentest/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scan: state.result,
+          findingId,
+          targetUrl: targetUrl || null,
+          attestation,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || '安全复核失败');
+      state.pentestReviews[findingId] = data;
+      finding.pentestReview = data;
+      $('#pentestReviewResult').outerHTML = pentestReviewResultHtml(data);
+      toast(`复核完成：${pentestVerdictNames[data.conclusion?.verdict] || data.conclusion?.verdict || '已生成结论'}`);
+    } catch (error) {
+      if (resultRoot) resultRoot.innerHTML = `<div class="warning-banner">${escapeHtml(error.message || '安全复核失败')}</div>`;
+      toast(error.message || '安全复核失败', 7000);
+    } finally {
+      button.disabled = false;
+      button.textContent = '重新安全复核';
+    }
+  });
 }
 
 function renderFiles() {
@@ -604,12 +818,148 @@ function renderRules() {
     </section>`;
 }
 
+function modelConfigPanelHtml() {
+  const cfg = state.modelConfig || {};
+  const checked = (name) => cfg[name] ? 'checked' : '';
+  return `<div class="model-config-panel">
+    <div class="model-config-head">
+      <div>
+        <h3>模型 / API 手动配置</h3>
+        <p>支持 OpenAI 兼容的 <code>/chat/completions</code> 接口。默认仅保存配置；只有勾选“用于代码审计/渗透复核”后才会在扫描后调用模型。</p>
+      </div>
+      <span class="model-status ${cfg.enabled && cfg.configured ? 'ready' : ''}">${cfg.enabled && cfg.configured ? '已启用' : '未启用'}</span>
+    </div>
+    <div class="model-config-grid">
+      <label class="checkbox-line"><input id="modelEnabled" type="checkbox" ${checked('enabled')}><span>启用模型接入</span></label>
+      <label><span>服务商标识</span><input id="modelProvider" value="${escapeHtml(cfg.provider || 'openai-compatible')}" placeholder="openai-compatible / local / custom"></label>
+      <label><span>API 地址</span><input id="modelBaseUrl" type="url" value="${escapeHtml(cfg.baseUrl || '')}" placeholder="https://api.example.com/v1"></label>
+      <label><span>模型名</span><input id="modelName" value="${escapeHtml(cfg.model || '')}" placeholder="填写实际可用模型名"></label>
+      <label><span>API Key</span><input id="modelApiKey" type="password" autocomplete="new-password" placeholder="${cfg.hasApiKey ? `已保存 ${escapeHtml(cfg.apiKeyPreview)}，留空不修改` : '可选；本地模型可留空'}"></label>
+      <label><span>超时秒数</span><input id="modelTimeout" type="number" min="1" max="120" value="${escapeHtml(cfg.timeoutSeconds || 30)}"></label>
+      <label><span>温度</span><input id="modelTemperature" type="number" min="0" max="2" step="0.1" value="${escapeHtml(cfg.temperature ?? 0.1)}"></label>
+      <label class="checkbox-line"><input id="modelAllowPrivate" type="checkbox" ${checked('allowPrivateEndpoint')}><span>允许访问本机 / 内网模型接口</span></label>
+      <label class="checkbox-line"><input id="modelUseAudit" type="checkbox" ${checked('useForCodeAudit')}><span>用于代码审计结果复核</span></label>
+      <label class="checkbox-line"><input id="modelUsePentest" type="checkbox" ${checked('useForPentestReview')}><span>用于安全渗透复核结论复审</span></label>
+      <label class="checkbox-line"><input id="modelSendEvidence" type="checkbox" ${checked('sendSourceEvidence')}><span>允许把少量证据片段发给模型</span></label>
+      <label class="checkbox-line"><input id="modelClearKey" type="checkbox"><span>清空已保存 API Key</span></label>
+    </div>
+    <div class="model-config-actions">
+      <button id="saveModelConfigButton" class="button primary" type="button">保存模型配置</button>
+      <button id="testModelConfigButton" class="button secondary" type="button">测试连通性</button>
+      <small>配置文件保存在本机 instance/model_config.json，不会在接口响应中返回明文密钥。</small>
+    </div>
+    <div id="modelConfigResult" class="model-config-result muted">${cfg.configured ? `当前接口：${escapeHtml(cfg.chatCompletionsUrl || cfg.baseUrl)}` : '尚未配置 API 地址和模型名'}</div>
+  </div>`;
+}
+
+function modelConfigPayloadFromForm() {
+  const apiKey = $('#modelApiKey')?.value || '';
+  const payload = {
+    enabled: Boolean($('#modelEnabled')?.checked),
+    provider: $('#modelProvider')?.value.trim() || 'openai-compatible',
+    baseUrl: $('#modelBaseUrl')?.value.trim() || '',
+    model: $('#modelName')?.value.trim() || '',
+    timeoutSeconds: Number($('#modelTimeout')?.value || 30),
+    temperature: Number($('#modelTemperature')?.value || 0.1),
+    allowPrivateEndpoint: Boolean($('#modelAllowPrivate')?.checked),
+    useForCodeAudit: Boolean($('#modelUseAudit')?.checked),
+    useForPentestReview: Boolean($('#modelUsePentest')?.checked),
+    sendSourceEvidence: Boolean($('#modelSendEvidence')?.checked),
+  };
+  if ($('#modelClearKey')?.checked) payload.apiKey = '';
+  else if (apiKey) payload.apiKey = apiKey;
+  return payload;
+}
+
+function bindModelConfigPanel() {
+  const result = $('#modelConfigResult');
+  $('#saveModelConfigButton')?.addEventListener('click', async () => {
+    const button = $('#saveModelConfigButton');
+    button.disabled = true;
+    if (result) result.textContent = '正在保存模型配置...';
+    try {
+      const response = await fetch('/api/model-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(modelConfigPayloadFromForm()),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || '模型配置保存失败');
+      state.modelConfig = data.config;
+      toast('模型配置已保存');
+      renderRulesV2();
+    } catch (error) {
+      if (result) result.innerHTML = `<span class="error">${escapeHtml(error.message || '模型配置保存失败')}</span>`;
+      toast(error.message || '模型配置保存失败', 6000);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $('#testModelConfigButton')?.addEventListener('click', async () => {
+    const button = $('#testModelConfigButton');
+    button.disabled = true;
+    if (result) result.textContent = '正在测试模型 API 连通性...';
+    try {
+      const response = await fetch('/api/model-config/test', { method: 'POST' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || '模型 API 连通性检查失败');
+      state.modelConfig = data.model || state.modelConfig;
+      if (result) result.innerHTML = `连通成功 · ${escapeHtml(data.durationMs)} ms · 回复：${escapeHtml(data.reply || '')}`;
+      toast('模型 API 连通成功');
+    } catch (error) {
+      if (result) result.innerHTML = `<span class="error">${escapeHtml(error.message || '模型 API 连通性检查失败')}</span>`;
+      toast(error.message || '模型 API 连通性检查失败', 7000);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function vulnerabilitySourcePanelHtml(summary = {}) {
+  const items = Array.isArray(summary.items) ? summary.items : [];
+  const visible = items.slice(0, 32);
+  const stateClass = (status) => ({
+    active: 'active',
+    configurable: 'configurable',
+    needs_key: 'needs-key',
+    registered: 'registered',
+    disabled: 'disabled',
+  }[status] || 'registered');
+  return `<div class="source-matrix-panel">
+    <div class="source-matrix-head">
+      <div>
+        <h3>知名漏洞库接入矩阵</h3>
+        <p>已登记 NVD、CISA KEV、OSV/GHSA、EPSS、Exploit-DB、MITRE CWE/CAPEC、CERT/CC、CNVD/CNNVD、主流语言生态与 Linux/厂商公告源；默认只启用无密钥、无侵入的数据查询。</p>
+      </div>
+      <div class="source-metrics">
+        <b><strong>${formatNumber(summary.total || items.length)}</strong><span>登记源</span></b>
+        <b><strong>${formatNumber(summary.active || 0)}</strong><span>已接入</span></b>
+        <b><strong>${formatNumber(summary.needsKey || 0)}</strong><span>需密钥</span></b>
+      </div>
+    </div>
+    <div class="source-grid">${visible.map(item => `<article class="source-card">
+      <div><strong>${escapeHtml(item.name)}</strong><span class="source-state ${stateClass(item.status)}">${escapeHtml(item.statusText || item.status || '已登记')}</span></div>
+      <p>${escapeHtml((item.coverage || []).slice(0, 4).join(' / ') || item.category || '漏洞情报')}</p>
+      <footer><span>${escapeHtml(item.adapter || 'registered')}</span><code>${escapeHtml(item.id)}</code></footer>
+    </article>`).join('')}</div>
+    <small>扩展方式：<code>SENTINEL_VULN_SOURCES=all</code> 启用全部已登记源；<code>SENTINEL_RULE_FEEDS</code> 可接入自定义 JSON 规则库。API Key 只读取环境变量，不会明文返回。</small>
+  </div>`;
+}
+
 function renderRulesV2() {
-  const engine = state.result.engine;
+  const healthEngine = state.health?.engine || {};
+  const engine = state.result?.engine || {
+    rules: 0,
+    builtInRules: 0,
+    dynamicRules: 0,
+    vulnerabilityDb: state.health?.vulnerabilityDb || {},
+    cveCatalog: state.health?.cveCatalog || {},
+    ...healthEngine,
+  };
   const db = engine.vulnerabilityDb || {};
   const cve = engine.cveCatalog || {};
   const cveProgress = cve.sync?.running ? cve.sync : cve.catalogProgress;
-  const ingestion = state.result.ingestion || {};
+  const ingestion = state.result?.ingestion || {};
   const categories = [
     ['注入与代码执行', '命令注入、SQL 注入、模板注入、动态代码执行与格式化字符串。', 'SAST'],
     ['数据流与服务端请求', '路径穿越、SSRF、XXE 与外部输入到敏感汇点的利用路径。', 'TAINT'],
@@ -618,7 +968,10 @@ function renderRulesV2() {
     ['依赖漏洞扫描', '解析锁文件与清单，联网查询 OSV，失败时自动使用本地缓存。', 'OSV'],
     ['压缩包与超大仓库', '流式扫描、递归 ZIP/TAR/7Z、路径穿越与压缩炸弹防护。', 'INGEST'],
   ];
-  $('#rulesView').innerHTML = `${headerHtml('规则与漏洞库', '静态分析、依赖漏洞库与大文件处理能力')}
+  const header = state.result
+    ? headerHtml('规则与漏洞库', '静态分析、依赖漏洞库与大文件处理能力')
+    : standaloneHeaderHtml('规则、API 与模型配置', '先配置模型/API，也可以稍后再导入代码审计');
+  $('#rulesView').innerHTML = `${header}
     <section class="rule-grid"><div class="rule-intro"><div><h2>Sentinel 多引擎漏洞扫描</h2><p>自动关联 CWE、证据、利用点、攻击路径、无害验证载荷和修复建议。</p></div><div class="rule-total"><strong>${engine.rules}</strong><span>已启用规则</span></div></div>
       <div class="db-status-panel">
         <div><span>内置规则</span><strong>${engine.builtInRules || engine.rules}</strong></div>
@@ -631,11 +984,28 @@ function renderRulesV2() {
       </div>
       ${db.lastError ? `<div class="warning-banner">漏洞库联网提示：${escapeHtml(db.lastError)}</div>` : ''}
       ${cveProgress?.running ? `<div class="warning-banner">CVE 后台同步中：${formatNumber(cveProgress.progress || 0)} / ${formatNumber(cveProgress.total || 0)}（${escapeHtml(cveProgress.mode || '')}）</div>` : ''}
+      ${vulnerabilitySourcePanelHtml(db.knownSources || cve.knownSources || {})}
       <div class="cve-search-panel"><div><input id="cveSearchInput" placeholder="输入 CVE-2024-xxxx 或漏洞关键词"><button id="cveSearchButton" class="button secondary" type="button">查询本地 CVE 库</button></div><div id="cveSearchResults" class="cve-search-results"></div></div>
+      ${modelConfigPanelHtml()}
+      <div class="api-integration-panel">
+        <h3>API 接入</h3>
+        <p>第三方系统可通过 v1 API 提交源码审计、轮询任务，并对指定漏洞点执行安全渗透复核；模型配置可通过页面保存，也可通过 v1 API 管理。若设置 <code>SENTINEL_API_TOKEN</code>，请使用 <code>Authorization: Bearer &lt;token&gt;</code>。</p>
+        <div class="api-endpoint-grid">
+          <div class="api-endpoint"><span>能力查询</span><code>GET /api/v1/capabilities</code></div>
+          <div class="api-endpoint"><span>代码审计</span><code>POST /api/v1/audit</code></div>
+          <div class="api-endpoint"><span>任务结果</span><code>GET /api/v1/jobs/&lt;jobId&gt;/result</code></div>
+          <div class="api-endpoint"><span>模型配置</span><code>POST /api/v1/model-config</code></div>
+          <div class="api-endpoint"><span>安全复核</span><code>POST /api/v1/pentest/review</code></div>
+        </div>
+        <pre class="api-example">curl -X POST http://127.0.0.1:8765/api/v1/audit \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"inline","async":false,"online":false,"files":[{"filename":"app.py","content":"eval(input())"}]}'</pre>
+      </div>
       <div class="rule-categories">${categories.map(category => `<article class="rule-card"><h3>${category[0]}</h3><p>${category[1]}</p><footer><span>SAST / CWE</span><b>${category[2]}</b></footer></article>`).join('')}</div>
     </section>`;
   $('#updateDbButton')?.addEventListener('click', updateVulnerabilityDb);
   $('#syncFullCveButton')?.addEventListener('click', syncFullCveCatalog);
+  bindModelConfigPanel();
   $('#cveSearchButton')?.addEventListener('click', searchLocalCve);
   $('#cveSearchInput')?.addEventListener('keydown', event => { if (event.key === 'Enter') searchLocalCve(); });
 }
@@ -666,8 +1036,14 @@ async function updateVulnerabilityDb() {
     const response = await fetch('/api/vulndb/update', { method: 'POST' });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '漏洞库更新失败');
-    state.result.engine.vulnerabilityDb = data;
-    if (data.cveCatalog) state.result.engine.cveCatalog = data.cveCatalog;
+    if (state.result) {
+      state.result.engine.vulnerabilityDb = data;
+      if (data.cveCatalog) state.result.engine.cveCatalog = data.cveCatalog;
+    } else {
+      state.health = state.health || {};
+      state.health.vulnerabilityDb = data;
+      if (data.cveCatalog) state.health.cveCatalog = data.cveCatalog;
+    }
     toast(`漏洞库更新完成：扩展规则 ${data.dynamicRules}，缓存公告 ${data.cachedAdvisories}`);
     renderRulesV2();
   } catch (error) {
@@ -685,7 +1061,11 @@ async function syncFullCveCatalog() {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'CVE 同步启动失败');
-    state.result.engine.cveCatalog = data;
+    if (state.result) state.result.engine.cveCatalog = data;
+    else {
+      state.health = state.health || {};
+      state.health.cveCatalog = data;
+    }
     toast('NVD 全量 CVE 与 CISA KEV 已开始后台同步，可继续进行代码扫描');
     startCveStatusPolling();
   } catch (error) {
@@ -731,6 +1111,13 @@ function switchView(view) {
     $('#exportMenuWrap').classList.toggle('hidden', !state.result);
     setScreen('results');
     loadJobHistory();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } else if (view === 'rules' && !state.result) {
+    $$('.view-panel').forEach(panel => panel.classList.add('hidden'));
+    $('#rulesView').classList.remove('hidden');
+    $('#exportMenuWrap').classList.add('hidden');
+    renderRulesV2();
+    setScreen('results');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } else if (state.result) {
     $$('.view-panel').forEach(panel => panel.classList.add('hidden'));
@@ -807,5 +1194,6 @@ $('#menuButton').addEventListener('click', () => $('.sidebar').classList.toggle(
 $$('.nav-item').forEach(item => item.addEventListener('click', () => switchView(item.dataset.view)));
 
 checkHealth();
+loadModelConfig();
 loadJobHistory({ quiet: true });
 resumeActiveScan();

@@ -111,6 +111,7 @@ def _sarif_result(item: dict) -> dict:
         region["snippet"] = {"text": snippet}
     exploit = item.get("exploit") if isinstance(item.get("exploit"), dict) else {}
     finding_id = _text(item.get("id"), limit=500)
+    tracking_key = _text(item.get("trackingKey"), limit=500)
     result = {
         "ruleId": _text(item.get("ruleId"), "SENTINEL-UNKNOWN", 200),
         "level": SARIF_LEVELS.get(severity, "warning"),
@@ -138,8 +139,13 @@ def _sarif_result(item: dict) -> dict:
             "exploitPoint": _text(exploit.get("exploitPoint"), limit=4000),
         },
     }
+    fingerprints = {}
     if finding_id:
-        result["partialFingerprints"] = {"sentinelFindingId/v1": finding_id}
+        fingerprints["sentinelFindingId/v1"] = finding_id
+    if tracking_key:
+        fingerprints["sentinelTrackingKey/v1"] = tracking_key
+    if fingerprints:
+        result["partialFingerprints"] = fingerprints
     return result
 
 
@@ -172,6 +178,7 @@ def build_sarif_report(payload: dict) -> dict:
                 "createdAt": _text(data.get("createdAt"), limit=200),
                 "score": data.get("score"),
                 "summary": data.get("summary", {}),
+                "baselineComparison": data.get("baselineComparison", {}),
             },
         }],
     }

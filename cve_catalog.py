@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from network_utils import secure_urlopen
+from vulnerability_sources import known_source_summary
 
 
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
@@ -630,6 +631,8 @@ class CVECatalog:
             catalog_progress = json.loads(progress_raw) if progress_raw else None
         except ValueError:
             catalog_progress = None
+        source_summary = known_source_summary()
+        active_source_names = [item["name"] for item in source_summary["items"] if item.get("active")]
         return {
             "cves": cves, "knownExploited": kev, "cpeMatches": cpe_matches,
             "severity": {row["severity"]: row["count"] for row in severity_rows},
@@ -640,7 +643,7 @@ class CVECatalog:
             "partialSync": self._metadata("nvd_partial"),
             "sync": state,
             "catalogProgress": catalog_progress,
-            "sources": ["OSV", "GitHub Security Advisories (via OSV)", "NVD", "CISA KEV"],
+            "sources": active_source_names,
         }
 
 

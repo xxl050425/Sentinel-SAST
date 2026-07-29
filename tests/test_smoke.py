@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 import zipfile
+import importlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -22,10 +23,13 @@ os.environ["SENTINEL_AUTO_CVE_SYNC"] = "0"
 os.environ["SENTINEL_OFFLINE"] = "1"
 
 from app import app  # noqa: E402
+app_module = importlib.import_module("app")  # noqa: E402
 from cve_catalog import CVECatalog  # noqa: E402
 from cve_catalog import CVE_CATALOG  # noqa: E402
+from model_config import ModelConfigStore  # noqa: E402
 from network_utils import PRIVATE_TARGETS_ENV  # noqa: E402
 from vulnerability_db import VULNERABILITY_DB  # noqa: E402
+from vulnerability_sources import known_source_summary  # noqa: E402
 
 
 class SentinelSmokeTests(unittest.TestCase):
@@ -156,6 +160,208 @@ class SentinelSmokeTests(unittest.TestCase):
         self.assertIn(("sentinel-%s.json" % scan["scanId"]), response.headers["Content-Disposition"])
         invalid = self.client.post("/api/report/sarif", json={"findings": "invalid"})
         self.assertEqual(invalid.status_code, 400)
+
+    def test_baseline_compare_tracks_findings_across_line_drift(self):
+        baseline_response = self.client.post(
+            "/api/scan",
+            data={"online": "0", "files": (io.BytesIO(b"eval(input())\n"), "app.py")},
+            content_type="multipart/form-data",
+        )
+        current_response = self.client.post(
+            "/api/scan",
+            data={"online": "0", "files": (io.BytesIO(b"# inserted line\nimport os\nos.system(input())\neval(input())\n"), "app.py")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(baseline_response.status_code, 200)
+        self.assertEqual(current_response.status_code, 200)
+        baseline = baseline_response.get_json()
+        current = current_response.get_json()
+        self.assertTrue(all(item.get("trackingKey") for item in current["findings"]))
+        comparison_response = self.client.post("/api/compare", json={"current": current, "baseline": baseline})
+        self.assertEqual(comparison_response.status_code, 200, comparison_response.get_data(as_text=True))
+        comparison = comparison_response.get_json()
+        self.assertEqual(comparison["summary"]["new"], 1)
+        self.assertEqual(comparison["summary"]["resolved"], 0)
+        self.assertEqual(comparison["summary"]["unchanged"], 1)
+        self.assertEqual({item["ruleId"] for item in comparison["newFindings"]}, {"PY-CMD-001"})
+        self.assertEqual({item["ruleId"] for item in comparison["unchangedFindings"]}, {"PY-EVAL-003"})
+
+    def test_markdown_report_includes_baseline_comparison(self):
+        scan = self.client.post("/api/demo-scan").get_json()
+        scan["baselineComparison"] = {
+            "currentScanId": scan["scanId"],
+            "baselineScanId": "BASELINE",
+            "summary": {
+                "status": "regressed",
+                "new": 2,
+                "resolved": 1,
+                "unchanged": 3,
+                "severityChanged": 0,
+                "riskWeightDelta": 9,
+                "scoreDelta": -4,
+            },
+        }
+        response = self.client.post("/api/report", json=scan)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("基线对比".encode("utf-8"), response.data)
+        self.assertIn("BASELINE".encode("utf-8"), response.data)
+
+    def test_safe_pentest_review_requires_terms_and_reaudits_finding(self):
+        scan = self.client.post("/api/demo-scan").get_json()
+        finding = scan["findings"][0]
+        terms = self.client.get("/api/pentest/terms")
+        self.assertEqual(terms.status_code, 200)
+        self.assertEqual(len(terms.get_json()["items"]), 4)
+
+        rejected = self.client.post("/api/pentest/review", json={
+            "scan": scan,
+            "findingId": finding["id"],
+            "attestation": {},
+        })
+        self.assertEqual(rejected.status_code, 400)
+
+        accepted = self.client.post("/api/pentest/review", json={
+            "scan": scan,
+            "findingId": finding["id"],
+            "attestation": {
+                "no_webshell_malware": True,
+                "no_system_data_access": True,
+                "no_business_impact": True,
+                "no_private_retention": True,
+            },
+        })
+        self.assertEqual(accepted.status_code, 200, accepted.get_data(as_text=True))
+        review = accepted.get_json()
+        self.assertTrue(review["policy"]["accepted"])
+        self.assertFalse(review["dynamicReview"]["payloadSent"])
+        self.assertFalse(review["dynamicReview"]["bodyRetained"])
+        self.assertIn(review["conclusion"]["verdict"], {
+            "known_vulnerability_confirmed",
+            "likely_true_positive",
+            "plausible_needs_runtime_context",
+            "inconclusive",
+            "likely_false_positive",
+        })
+
+    def test_markdown_report_includes_safe_pentest_review(self):
+        scan = self.client.post("/api/demo-scan").get_json()
+        scan["findings"][0]["pentestReview"] = {
+            "reviewId": "REVIEW1",
+            "conclusion": {"verdict": "likely_true_positive", "confidence": "high", "summary": "safe review"},
+            "staticReview": {"score": 90},
+            "dynamicReview": {"mode": "not_requested", "payloadSent": False, "bodyRetained": False},
+        }
+        response = self.client.post("/api/report", json=scan)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("安全渗透复核".encode("utf-8"), response.data)
+        self.assertIn("REVIEW1".encode("utf-8"), response.data)
+
+    def test_api_v1_inline_audit_and_pentest_review(self):
+        response = self.client.post("/api/v1/audit", json={
+            "mode": "inline",
+            "async": False,
+            "online": False,
+            "files": [{"filename": "api.py", "content": "eval(input())\n"}],
+        })
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        payload = response.get_json()
+        self.assertTrue(payload["ok"])
+        result = payload["result"]
+        self.assertGreaterEqual(result["summary"]["findings"], 1)
+        finding_id = result["findings"][0]["id"]
+        review_response = self.client.post("/api/v1/pentest/review", json={
+            "auditResult": result,
+            "findingId": finding_id,
+            "attestation": {
+                "no_webshell_malware": True,
+                "no_system_data_access": True,
+                "no_business_impact": True,
+                "no_private_retention": True,
+            },
+        })
+        self.assertEqual(review_response.status_code, 200, review_response.get_data(as_text=True))
+        review_payload = review_response.get_json()
+        self.assertTrue(review_payload["ok"])
+        self.assertFalse(review_payload["review"]["dynamicReview"]["payloadSent"])
+
+    def test_api_v1_token_is_enforced_when_configured(self):
+        with mock.patch.dict(os.environ, {"SENTINEL_API_TOKEN": "secret-token"}):
+            denied = self.client.get("/api/v1/capabilities")
+            self.assertEqual(denied.status_code, 401)
+            allowed = self.client.get("/api/v1/capabilities", headers={"Authorization": "Bearer secret-token"})
+            self.assertEqual(allowed.status_code, 200)
+            self.assertTrue(allowed.get_json()["auth"]["required"])
+            self.assertIn("modelApi", allowed.get_json())
+            self.assertIn("vulnerabilitySources", allowed.get_json())
+
+    def test_known_vulnerability_source_registry_and_api(self):
+        summary = known_source_summary(["https://feeds.example/sentinel-rules.json"])
+        ids = {item["id"] for item in summary["items"]}
+        self.assertIn("nvd", ids)
+        self.assertIn("cisa-kev", ids)
+        self.assertIn("osv", ids)
+        self.assertIn("github-ghsa", ids)
+        self.assertIn("epss", ids)
+        self.assertIn("exploit-db", ids)
+        self.assertIn("cnvd", ids)
+        self.assertIn("cnnvd", ids)
+        self.assertTrue(any(item["adapter"] == "generic-json-rule-feed" for item in summary["items"]))
+        self.assertGreaterEqual(summary["total"], 20)
+        self.assertGreaterEqual(summary["active"], 4)
+
+        response = self.client.get("/api/vulndb/sources")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertIn("items", payload)
+        self.assertIn("coverage", payload)
+        self.assertFalse(any("apiKey" in item for item in payload["items"]))
+
+        capabilities = self.client.get("/api/v1/capabilities")
+        self.assertEqual(capabilities.status_code, 200)
+        self.assertIn("vulnerabilitySources", capabilities.get_json())
+
+    def test_model_api_config_is_saved_masked_and_probeable(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _limit):
+                return b'{"choices":[{"message":{"content":"OK"}}],"usage":{"total_tokens":1}}'
+
+        calls = []
+
+        def fake_urlopen(request, timeout=30, allow_private=False):
+            calls.append((request.full_url, dict(request.header_items()), timeout, allow_private))
+            return FakeResponse()
+
+        with tempfile.TemporaryDirectory() as temp:
+            store = ModelConfigStore(Path(temp) / "model_config.json")
+            with mock.patch.object(app_module, "MODEL_CONFIG", store), mock.patch("model_config.secure_urlopen", fake_urlopen):
+                saved = self.client.post("/api/model-config", json={
+                    "enabled": True,
+                    "provider": "openai-compatible",
+                    "baseUrl": "https://models.example/v1",
+                    "apiKey": "secret-key-1234",
+                    "model": "audit-model",
+                    "useForCodeAudit": True,
+                    "useForPentestReview": True,
+                })
+                self.assertEqual(saved.status_code, 200, saved.get_data(as_text=True))
+                config = saved.get_json()["config"]
+                self.assertNotIn("apiKey", config)
+                self.assertTrue(config["hasApiKey"])
+                self.assertTrue(config["apiKeyPreview"].endswith("1234"))
+                self.assertEqual(config["chatCompletionsUrl"], "https://models.example/v1/chat/completions")
+
+                probe = self.client.post("/api/model-config/test")
+                self.assertEqual(probe.status_code, 200, probe.get_data(as_text=True))
+                self.assertEqual(probe.get_json()["reply"], "OK")
+                self.assertEqual(calls[0][0], "https://models.example/v1/chat/completions")
+                self.assertEqual(calls[0][2], 30)
+                self.assertFalse(calls[0][3])
 
     def test_7z_archive_when_py7zr_is_available(self):
         try:

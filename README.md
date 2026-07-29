@@ -24,6 +24,9 @@ Windows 与 Linux 压缩包来自同一个版本提交，核心功能完全一�
 - **漏洞库自动完善**：启动和每次扫描时按更新间隔检查自定义规则源；可在“规则与漏洞库”页面手动更新。远程规则仅作为 JSON 数据加载，不执行远程代码。
 - **超大项目**：上传与解包均使用磁盘临时文件和分块读取，不再将整个仓库载入内存。
 - **扫描任务中心**：扫描在后台队列中运行并持久化任务摘要与完整结果；可在“扫描记录”中查看历史结果、跟踪进度、取消任务或删除记录。
+- **基线对比**：每个发现都会生成跨行号漂移稳定的 `trackingKey`；可将历史扫描设为基线，快速区分新增、已修复、未变化和严重级别变化，并把对比结果写入 Markdown/JSON/SARIF 导出。
+- **授权渗透复核**：代码审计完成后，可对单个漏洞点执行无害复核与二次审计；执行前必须确认禁止上传 webshell/木马/病毒、禁止利用漏洞获取系统数据、禁止影响业务、禁止私自保留漏洞与厂商数据。动态动作默认仅允许 HEAD 可达性探测，不发送利用载荷、不保留响应正文。
+- **模型/API 手动配置**：可在页面“规则、API 与模型配置”中填写 OpenAI 兼容 API 地址、API Key、模型名和用途开关；默认不调用模型，启用后可用于代码审计摘要和安全渗透复核二次复审。
 - **压缩包分析**：递归支持 ZIP、TAR、TAR.GZ/TGZ、TAR.BZ2、TAR.XZ 和 7Z，包含路径穿越、成员大小、总解压量、嵌套深度和压缩比防护。
 - **标准报告导出**：支持 Markdown、原始 JSON 与 SARIF 2.1.0；SARIF 可接入 GitHub Code Scanning 和兼容的 CI/安全平台。
 
@@ -169,6 +172,13 @@ $env:SENTINEL_RULE_FEEDS = "https://example.local/sentinel-rules.json"
 | `SENTINEL_SCAN_WORKERS` | 2 | 本机扫描工作线程数 |
 | `SENTINEL_ALLOW_PRIVATE_TARGETS` | 0 | 允许访问私网目标，仅限受信任环境 |
 | `SENTINEL_HOST` | 127.0.0.1 | Web 服务监听地址；对外监听前需自行配置访问控制 |
+| `SENTINEL_MODEL_ENABLED` | 0 | 启用模型/API 辅助复核 |
+| `SENTINEL_MODEL_BASE_URL` | 空 | OpenAI 兼容 API 根地址，例如 `https://api.example.com/v1` |
+| `SENTINEL_MODEL_API_KEY` | 空 | 模型服务 API Key；页面保存时写入本机 `instance/model_config.json` |
+| `SENTINEL_MODEL_NAME` | 空 | 需要调用的模型名称 |
+| `SENTINEL_MODEL_CODE_AUDIT` | 0 | 扫描后使用模型生成代码审计复核摘要 |
+| `SENTINEL_MODEL_PENTEST` | 0 | 安全渗透复核后使用模型生成二次复审建议 |
+| `SENTINEL_MODEL_ALLOW_PRIVATE` | 0 | 允许模型 API 指向本机/内网接口，例如本地模型网关 |
 
 内置任务管理器会持久化任务元数据与结果，但执行器仍是当前进程内的线程池。生产多进程部署还应在反向代理层调整请求体大小和超时，并改用外部持久任务队列。
 
@@ -193,8 +203,86 @@ $env:SENTINEL_RULE_FEEDS = "https://example.local/sentinel-rules.json"
 - `GET /api/cve/status`：NVD/CISA 本地 CVE 库与同步进度
 - `GET /api/cve/search?q=CVE-2024-xxxx`：按编号或关键词查询本地 CVE 库
 - `POST /api/cve/sync`：`{"mode":"incremental"}` 或 `{"mode":"full"}`
+- `GET /api/model-config`：读取模型/API 配置状态（不返回明文 API Key）
+- `POST /api/model-config`：保存模型/API 配置，例如 `{"enabled": true, "baseUrl": "https://api.example.com/v1", "model": "your-model", "apiKey": "...", "useForCodeAudit": true}`
+- `POST /api/model-config/test`：使用已保存配置进行一次无源码内容的连通性检查
+- `POST /api/compare`：对比两个扫描结果或任务编号，例如 `{"current": {...}, "baselineJobId": "ABC123"}`
+- `GET /api/pentest/terms`：获取安全渗透复核必须确认的约束条款
+- `POST /api/pentest/review`：对单个漏洞点执行无害渗透复核与二次审计，例如 `{"scan": {...}, "findingId": "...", "attestation": {"no_webshell_malware": true, "no_system_data_access": true, "no_business_impact": true, "no_private_retention": true}}`
 - `POST /api/report`：根据扫描结果生成 Markdown 报告
 - `POST /api/report/sarif`：根据扫描结果生成 SARIF 2.1.0 报告
 - `POST /api/report/json`：导出完整 JSON 扫描结果
 
 异步创建接口返回 `202 Accepted`。客户端应轮询任务状态；状态为 `completed` 后再读取结果，也可在执行期间调用取消接口。
+
+### v1 集成接口
+
+`v1` 接口面向第三方系统接入。若设置环境变量 `SENTINEL_API_TOKEN`，所有 `/api/v1/*` 请求需携带：
+
+```bash
+Authorization: Bearer <token>
+```
+
+常用端点：
+
+- `GET /api/v1/capabilities`：查看审计模式、模型/API 配置状态、安全渗透复核条款与资源限制。
+- `POST /api/v1/audit`：提交审计任务，`mode` 支持 `inline`、`url`、`website`、`demo`；`async=false` 时同步返回结果。
+- `GET /api/v1/jobs/<jobId>` / `GET /api/v1/jobs/<jobId>/result` / `POST /api/v1/jobs/<jobId>/cancel`：任务状态、结果与取消。
+- `GET|POST /api/v1/model-config`：读取或保存模型/API 配置；响应只返回 `hasApiKey` 与脱敏预览。
+- `POST /api/v1/model-config/test`：测试模型 API 连通性，不发送源码。
+- `POST /api/v1/pentest/review`：对指定漏洞点执行安全渗透复核；仍必须确认四项禁止条款。
+
+同步 inline 审计示例：
+
+```bash
+curl -X POST http://127.0.0.1:8765/api/v1/audit \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"inline","async":false,"online":false,"files":[{"filename":"app.py","content":"eval(input())"}]}'
+```
+
+手动保存模型/API 配置示例：
+
+```bash
+curl -X POST http://127.0.0.1:8765/api/v1/model-config \
+  -H "Content-Type: application/json" \
+  -d '{"enabled":true,"provider":"openai-compatible","baseUrl":"https://api.example.com/v1","model":"your-model","apiKey":"YOUR_KEY","useForCodeAudit":true,"useForPentestReview":true}'
+```
+
+安全复核示例：
+
+```json
+{
+  "auditResult": { "...": "扫描结果 JSON" },
+  "findingId": "<finding id>",
+  "attestation": {
+    "no_webshell_malware": true,
+    "no_system_data_access": true,
+    "no_business_impact": true,
+    "no_private_retention": true
+  }
+}
+```
+
+## 漏洞库知名源接入
+
+平台现在内置“知名漏洞库接入矩阵”，用于统一展示和管理主流漏洞情报源：
+
+- 原生已接入：NVD CVE/CPE、CISA KEV、OSV.dev、GitHub Security Advisories（经 OSV 聚合）。
+- 已登记可扩展：FIRST EPSS、Exploit-DB、Metasploit 模块库、MITRE CWE/CAPEC、CERT/CC VU、CNVD、CNNVD、Red Hat、Debian、Ubuntu、Alpine、SUSE、Microsoft MSRC、Apache、WPScan，以及 PyPI/npm/Maven/NuGet/Packagist/RubyGems/RustSec/Go 等生态公告库。
+- 默认不会盲目调用所有外部服务；需要额外来源时可通过环境变量启用或接入自定义 JSON 规则 Feed。
+
+常用配置：
+
+```bash
+SENTINEL_VULN_SOURCES=all
+SENTINEL_DISABLED_VULN_SOURCES=exploit-db,metasploit
+SENTINEL_RULE_FEEDS=https://example.local/sentinel-rules.json
+```
+
+新增接口：
+
+- `GET /api/vulndb/sources`：查看全部知名漏洞源、启用状态、适配器、覆盖范围与是否需要密钥。
+- `GET /api/v1/vulndb/sources`：v1 版本漏洞源矩阵接口。
+- `GET /api/v1/capabilities`：现在同时返回 `vulnerabilitySources`。
+
+安全约束：API Key 仅从环境变量读取，接口只返回 `hasApiKey` 之类的布尔状态，不返回明文密钥；Exploit-DB/Metasploit 等源只作为 CVE/利用参考登记，平台不会下载或执行 PoC。
