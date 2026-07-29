@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -74,7 +75,10 @@ class ScanJobStore:
             if not isinstance(item, dict) or not item.get("jobId"):
                 continue
             job = dict(item)
-            job["jobId"] = str(job["jobId"]).upper()
+            raw_job_id = str(job["jobId"])
+            job["jobId"] = raw_job_id.upper()
+            if not re.fullmatch(r"[A-F0-9]{12,64}", job["jobId"]):
+                continue
             if job.get("status") in {"queued", "running", "cancelling"}:
                 job.update({
                     "status": "failed",
@@ -84,7 +88,9 @@ class ScanJobStore:
                 })
                 # A process can die after writing a partial result. Never expose
                 # that stale artifact as the result of a recovered job.
-                self._result_path(job["jobId"]).unlink(missing_ok=True)
+                self._result_path(raw_job_id).unlink(missing_ok=True)
+                if raw_job_id != job["jobId"]:
+                    self._result_path(job["jobId"]).unlink(missing_ok=True)
                 changed = True
             self._jobs[job["jobId"]] = job
         if changed:
