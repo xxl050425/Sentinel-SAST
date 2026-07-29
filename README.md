@@ -1,12 +1,12 @@
-# Sentinel SAST 2.2.1 代码审计与漏洞扫描平台
+# Sentinel SAST 2.2.2 代码审计与漏洞扫描平台
 
 本地部署的自动代码审计平台。上传源码目录、单文件或压缩包后，会立即执行流式静态扫描、敏感信息检测、依赖清单解析和 OSV 已知漏洞查询，并为每个命中项给出源码证据、潜在利用点、攻击路径、验证载荷与修复建议。
 
 ## 直接下载
 
-- [Windows 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.1/Sentinel-SAST-v2.2.1-Windows.zip)
-- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.1/Sentinel-SAST-v2.2.1-Linux.zip)
-- [v2.2.1 双平台发布页与 SHA-256 校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/v2.2.1)
+- [Windows 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.2/Sentinel-SAST-v2.2.2-Windows.zip)
+- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.2/Sentinel-SAST-v2.2.2-Linux.zip)
+- [v2.2.2 双平台发布页与 SHA-256 校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/v2.2.2)
 
 Windows 与 Linux 压缩包来自同一个版本提交，核心功能完全一致。每个包只保留对应平台的启动器和说明文件，不包含本机 CVE 数据库或历史扫描结果。首次启动会创建隔离的 Python 虚拟环境并安装依赖。
 
@@ -14,6 +14,7 @@ Windows 与 Linux 压缩包来自同一个版本提交，核心功能完全一�
 
 - **多语言 SAST**：Python、JavaScript/TypeScript、PHP、Java、Go、C/C++、C#、Ruby、Vue、SQL、Shell 与常见配置文件。
 - **潜在漏洞定位**：命令/SQL/模板注入、XSS、SSRF、路径穿越、XXE、危险反序列化、原型污染、内存破坏、格式化字符串、硬编码凭据、弱密码学、容器危险配置等。
+- **前端低噪声扫描**：JavaScript/TypeScript 注释不会触发规则；HTML 仅分析可执行脚本、内联事件与 `javascript:` URL，教程正文和 JSON-LD 等数据块不作为代码扫描。
 - **利用点输出**：每个发现包含输入入口、敏感汇点、攻击路径、利用前置条件、无害验证载荷、潜在影响和验证方法。
 - **依赖漏洞扫描**：解析 `requirements.txt`、`Pipfile.lock`、`package.json`、`package-lock.json`、`composer.lock`、`Cargo.lock`、`go.mod`、`pom.xml` 等；联网时查询 OSV，离线时使用本地缓存。
 - **网址自动取源码**：输入 GitHub、GitLab、Gitee、Bitbucket 等仓库地址会自动浅克隆，也可以输入 ZIP/TAR/7Z 或单个源码文件网址，下载完成后立即扫描。

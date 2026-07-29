@@ -42,7 +42,7 @@ class SentinelSmokeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, msg=response.get_data(as_text=True))
         data = response.get_json()
         self.assertGreater(data["summary"]["findings"], 0)
-        self.assertEqual(data["engine"]["version"], "2.2.1")
+        self.assertEqual(data["engine"]["version"], "2.2.2")
         self.assertEqual(data["summary"]["potentialFindings"], data["summary"]["findings"])
         self.assertEqual(data["summary"]["knownCveFindings"], 0)
         self.assertIn("exploitPoint", data["findings"][0]["exploit"])
@@ -72,6 +72,40 @@ class SentinelSmokeTests(unittest.TestCase):
         self.assertEqual(exploit["missingEvidence"], [])
         self.assertEqual(len(exploit["exploitChain"]), 5)
         self.assertTrue(any("article.content" in line["text"] for line in finding["snippet"]["lines"]))
+
+    def test_javascript_comments_do_not_create_rule_findings(self):
+        source = b"""// eval(commentOnly)
+/* eval(blockComment)
+eval(stillBlockComment)
+*/
+const value = eval(userInput);
+"""
+        response = self.client.post(
+            "/api/scan",
+            data={"online": "0", "files": (io.BytesIO(source), "comments.js")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        findings = [item for item in response.get_json()["findings"] if item["ruleId"] == "JS-EVAL-001"]
+        self.assertEqual([(item["line"], item["evidence"]) for item in findings], [(5, "eval(")])
+
+    def test_html_scans_only_executable_javascript_regions(self):
+        source = b"""<p>Documentation: <code>eval(userInput)</code></p>
+<script type="application/ld+json">{"example":"eval(data)"}</script>
+<button onclick="eval(action)">Run</button>
+<script>
+// eval(commentOnly)
+eval(location.hash);
+</script>
+"""
+        response = self.client.post(
+            "/api/scan",
+            data={"online": "0", "files": (io.BytesIO(source), "index.html")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        findings = [item for item in response.get_json()["findings"] if item["ruleId"] == "JS-EVAL-001"]
+        self.assertEqual([item["line"] for item in findings], [3, 6])
 
     def test_zip_is_scanned_and_traversal_member_is_rejected(self):
         payload = io.BytesIO()
@@ -143,7 +177,7 @@ class SentinelSmokeTests(unittest.TestCase):
         sarif = response.get_json()
         self.assertEqual(sarif["version"], "2.1.0")
         run = sarif["runs"][0]
-        self.assertEqual(run["tool"]["driver"]["version"], "2.2.1")
+        self.assertEqual(run["tool"]["driver"]["version"], "2.2.2")
         self.assertEqual(len(run["results"]), scan["summary"]["findings"])
         self.assertEqual(len({rule["id"] for rule in run["tool"]["driver"]["rules"]}), len(run["tool"]["driver"]["rules"]))
         first = run["results"][0]

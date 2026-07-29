@@ -128,7 +128,7 @@ class CVECatalog:
 
     @staticmethod
     def _fetch_json(url: str, timeout: int = 30, first_hop_headers: Optional[dict] = None) -> dict:
-        headers = {"Accept": "application/json", "User-Agent": "Sentinel-SAST/2.2.1"}
+        headers = {"Accept": "application/json", "User-Agent": "Sentinel-SAST/2.2.2"}
         api_key = os.environ.get("NVD_API_KEY")
         request = urllib.request.Request(url, headers=headers)
         try:

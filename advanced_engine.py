@@ -28,7 +28,7 @@ from scan_jobs import ScanCancelled
 from vulnerability_db import VULNERABILITY_DB
 
 
-ENGINE_VERSION = "2.2.1"
+ENGINE_VERSION = "2.2.2"
 CHUNK_SIZE = 1024 * 1024
 MAX_UPLOAD_BYTES = int(os.environ.get("SENTINEL_MAX_UPLOAD_BYTES", str(4 * 1024 ** 3)))
 MAX_EXTRACTED_BYTES = int(os.environ.get("SENTINEL_MAX_EXTRACTED_BYTES", str(8 * 1024 ** 3)))
@@ -608,6 +608,111 @@ def _snippet(window: Sequence[Tuple[int, str]], line_no: int) -> dict:
     return {"start": lines[0]["number"], "highlight": line_no, "lines": lines}
 
 
+class _ScanLineFilter:
+    """Mask non-executable text while preserving offsets used in findings."""
+
+    _SCRIPT_OPEN = re.compile(r"<script\b[^>]*>", re.I)
+    _SCRIPT_CLOSE = re.compile(r"</script\s*>", re.I)
+    _SCRIPT_TYPE = re.compile(r"\btype\s*=\s*(['\"])(.*?)\1", re.I)
+    _EVENT_HANDLER = re.compile(r"\bon[a-z][\w:-]*\s*=\s*(['\"])(.*?)\1", re.I)
+    _JAVASCRIPT_URL = re.compile(r"\b(?:href|src|action)\s*=\s*(['\"])\s*javascript\s*:(.*?)\1", re.I)
+    _C_STYLE_LANGUAGES = {"JavaScript", "TypeScript", "Vue", "Java", "C#", "C/C++"}
+
+    def __init__(self, source: SourceFile) -> None:
+        self.language = source.language
+        self.is_html = PurePosixPath(source.path.lower()).suffix in {".html", ".htm"}
+        self.html_script_mode: Optional[str] = None
+        self.block_comment = False
+
+    @staticmethod
+    def _keep(output: List[str], line: str, start: int, end: int) -> None:
+        output[start:end] = line[start:end]
+
+    @classmethod
+    def _script_is_executable(cls, tag: str) -> bool:
+        match = cls._SCRIPT_TYPE.search(tag)
+        if not match:
+            return True
+        script_type = match.group(2).strip().lower()
+        return script_type == "module" or "javascript" in script_type or "ecmascript" in script_type
+
+    def _mask_html(self, line: str) -> str:
+        output = [" "] * len(line)
+        position = 0
+        while position < len(line):
+            if self.html_script_mode is not None:
+                close = self._SCRIPT_CLOSE.search(line, position)
+                end = close.start() if close else len(line)
+                if self.html_script_mode == "code":
+                    self._keep(output, line, position, end)
+                if not close:
+                    break
+                self.html_script_mode = None
+                position = close.end()
+                continue
+
+            opening = self._SCRIPT_OPEN.search(line, position)
+            if not opening:
+                break
+            self.html_script_mode = "code" if self._script_is_executable(opening.group(0)) else "data"
+            position = opening.end()
+
+        for pattern in (self._EVENT_HANDLER, self._JAVASCRIPT_URL):
+            for match in pattern.finditer(line):
+                self._keep(output, line, match.start(2), match.end(2))
+        return "".join(output)
+
+    def _mask_c_style_comments(self, line: str) -> str:
+        output = list(line)
+        quote = None
+        escaped = False
+        index = 0
+        while index < len(line):
+            if self.block_comment:
+                end = line.find("*/", index)
+                if end < 0:
+                    output[index:] = " " * (len(line) - index)
+                    break
+                output[index:end + 2] = " " * (end + 2 - index)
+                self.block_comment = False
+                index = end + 2
+                continue
+            char = line[index]
+            if quote:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == quote:
+                    quote = None
+                index += 1
+                continue
+            if char in {"'", '"', "`"}:
+                quote = char
+                index += 1
+                continue
+            if line.startswith("//", index):
+                output[index:] = " " * (len(line) - index)
+                break
+            if line.startswith("/*", index):
+                end = line.find("*/", index + 2)
+                if end < 0:
+                    output[index:] = " " * (len(line) - index)
+                    self.block_comment = True
+                    break
+                output[index:end + 2] = " " * (end + 2 - index)
+                index = end + 2
+                continue
+            index += 1
+        return "".join(output)
+
+    def apply(self, line: str) -> str:
+        filtered = self._mask_html(line) if self.is_html else line
+        if self.language in self._C_STYLE_LANGUAGES:
+            filtered = self._mask_c_style_comments(filtered)
+        return filtered
+
+
 def _scan_code(
     files: Sequence[SourceFile],
     rules: Sequence[Rule],
@@ -647,12 +752,14 @@ def _scan_code(
         tracking_occurrences = Counter()
         file_findings = 0
         line_count = 0
+        line_filter = _ScanLineFilter(source)
         for line_no, line, window in _context_windows(source.disk_path, encoding):
             if line_no % 1000 == 0 and cancelled and cancelled():
                 raise ScanCancelled()
             line_count = line_no
+            scan_line = line_filter.apply(line)
             for rule, compiled in by_language.get(source.language, []):
-                for match in compiled.finditer(line):
+                for match in compiled.finditer(scan_line):
                     dedupe = (rule.id, line_no, match.start())
                     if dedupe in seen:
                         continue

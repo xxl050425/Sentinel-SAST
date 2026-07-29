@@ -1,20 +1,19 @@
-# Sentinel SAST v2.2.1（Windows + Linux）
+# Sentinel SAST v2.2.2（Windows + Linux）
 
 这是 v2.2 系列的小版本更新。Windows 与 Linux 压缩包来自同一个正式版本标签，核心扫描能力保持一致。
 
 ## 本次更新
 
-- CNVD/CNNVD 从“已登记”升级为可配置的标准化 JSON Feed 适配器。
-- 国内公告写入本地 SQLite，并可关联、富化对应 CVE。
-- 本地漏洞库支持 CVE、CNVD、CNNVD 编号和中文关键词查询。
-- 规则页新增国内公告数量、来源状态和公告标签。
-- Feed 使用整批校验和事务快照替换，错误响应不会覆盖上一版数据。
-- Bearer Token 仅发送到配置 URL 的首跳，重定向不携带凭据。
+- JavaScript/TypeScript 扫描会忽略单行注释与跨行块注释中的规则词，减少示例文字误报。
+- HTML 扫描只分析可执行的 `<script>`、内联事件处理器和 `javascript:` URL，不再把教程正文或 `<code>` 标签当作脚本。
+- 保留 JSON-LD、模板数据等非 JavaScript `script type` 内容，但不对其执行 JavaScript 规则。
+- 使用 OWASP/NodeGoat 提交 `c5cb68a` 完成端到端回归；真实 `eval(req.body...)` 调用保持命中，明显误报已排除。
+- 新增 JavaScript 注释与 HTML 可执行区域的自动化回归测试。
 
 ## 下载选择
 
-- Windows：`Sentinel-SAST-v2.2.1-Windows.zip`
-- Linux：`Sentinel-SAST-v2.2.1-Linux.zip`
+- Windows：`Sentinel-SAST-v2.2.2-Windows.zip`
+- Linux：`Sentinel-SAST-v2.2.2-Linux.zip`
 - 完整性校验：`SHA256SUMS.txt`
 
 发布包不包含开发者本机的 CVE 数据库、历史扫描结果、模型/API 密钥、Feed Token、IDE 配置或缓存。首次运行会在本机创建隔离的 Python 虚拟环境并安装依赖。

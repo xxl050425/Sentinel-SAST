@@ -1,6 +1,6 @@
 # 国内漏洞公告 Feed 接入规范
 
-Sentinel SAST 2.2.1 使用标准化 JSON 快照接入授权的 CNVD/CNNVD 数据或组织内部转换服务。平台不抓取公告网页；适配层只读取结构化数据、校验并保存到 `instance/cve_catalog.db`。
+Sentinel SAST 2.2.2 使用标准化 JSON 快照接入授权的 CNVD/CNNVD 数据或组织内部转换服务。平台不抓取公告网页；适配层只读取结构化数据、校验并保存到 `instance/cve_catalog.db`。
 
 ## 配置
 
