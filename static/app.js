@@ -492,7 +492,7 @@ function headerHtml(title, subtitle = '静态代码安全扫描结果') {
 function standaloneHeaderHtml(title, subtitle = '平台配置与接入能力') {
   return `<div class="result-head">
     <div><p>${escapeHtml(subtitle)}</p><h1>${escapeHtml(title)}</h1></div>
-    <div class="scan-meta"><span>引擎 <b>${escapeHtml(state.health?.version || '2.2.0')}</b></span></div>
+    <div class="scan-meta"><span>引擎 <b>${escapeHtml(state.health?.version || '2.2.1')}</b></span></div>
   </div>`;
 }
 
@@ -929,7 +929,7 @@ function vulnerabilitySourcePanelHtml(summary = {}) {
     <div class="source-matrix-head">
       <div>
         <h3>知名漏洞库接入矩阵</h3>
-        <p>已登记 NVD、CISA KEV、OSV/GHSA、EPSS、Exploit-DB、MITRE CWE/CAPEC、CERT/CC、CNVD/CNNVD、主流语言生态与 Linux/厂商公告源；默认只启用无密钥、无侵入的数据查询。</p>
+        <p>统一管理 NVD、CISA KEV、OSV/GHSA 与厂商公告；CNVD/CNNVD 可通过授权的标准化 JSON Feed 同步到本地 SQLite。</p>
       </div>
       <div class="source-metrics">
         <b><strong>${formatNumber(summary.total || items.length)}</strong><span>登记源</span></b>
@@ -942,7 +942,7 @@ function vulnerabilitySourcePanelHtml(summary = {}) {
       <p>${escapeHtml((item.coverage || []).slice(0, 4).join(' / ') || item.category || '漏洞情报')}</p>
       <footer><span>${escapeHtml(item.adapter || 'registered')}</span><code>${escapeHtml(item.id)}</code></footer>
     </article>`).join('')}</div>
-    <small>扩展方式：<code>SENTINEL_VULN_SOURCES=all</code> 启用全部已登记源；<code>SENTINEL_RULE_FEEDS</code> 可接入自定义 JSON 规则库。API Key 只读取环境变量，不会明文返回。</small>
+    <small>国内公告：配置 <code>SENTINEL_CNVD_FEED_URL</code> 或 <code>SENTINEL_CNNVD_FEED_URL</code> 后自动启用；Token 只读取环境变量，不会明文返回。</small>
   </div>`;
 }
 
@@ -978,6 +978,7 @@ function renderRulesV2() {
         <div><span>在线扩展规则</span><strong>${engine.dynamicRules || 0}</strong></div>
         <div><span>缓存依赖公告</span><strong>${db.cachedAdvisories || 0}</strong></div>
         <div><span>NVD CVE / 在野利用</span><strong>${formatNumber(cve.cves || 0)} / ${formatNumber(cve.knownExploited || 0)}</strong></div>
+        <div><span>国内漏洞公告</span><strong>${formatNumber(cve.localAdvisories || 0)}</strong></div>
         <div><span>压缩包 / 文件</span><strong>${ingestion.archives || 0} / ${ingestion.acceptedFiles || 0}</strong></div>
         <button id="updateDbButton" class="button primary" type="button">联网更新漏洞库</button>
         <button id="syncFullCveButton" class="button secondary" type="button">同步全部 CVE</button>
@@ -985,7 +986,7 @@ function renderRulesV2() {
       ${db.lastError ? `<div class="warning-banner">漏洞库联网提示：${escapeHtml(db.lastError)}</div>` : ''}
       ${cveProgress?.running ? `<div class="warning-banner">CVE 后台同步中：${formatNumber(cveProgress.progress || 0)} / ${formatNumber(cveProgress.total || 0)}（${escapeHtml(cveProgress.mode || '')}）</div>` : ''}
       ${vulnerabilitySourcePanelHtml(db.knownSources || cve.knownSources || {})}
-      <div class="cve-search-panel"><div><input id="cveSearchInput" placeholder="输入 CVE-2024-xxxx 或漏洞关键词"><button id="cveSearchButton" class="button secondary" type="button">查询本地 CVE 库</button></div><div id="cveSearchResults" class="cve-search-results"></div></div>
+      <div class="cve-search-panel"><div><input id="cveSearchInput" placeholder="输入 CVE、CNVD、CNNVD 编号或漏洞关键词"><button id="cveSearchButton" class="button secondary" type="button">查询本地漏洞库</button></div><div id="cveSearchResults" class="cve-search-results"></div></div>
       ${modelConfigPanelHtml()}
       <div class="api-integration-panel">
         <h3>API 接入</h3>
@@ -1014,16 +1015,17 @@ async function searchLocalCve() {
   const query = $('#cveSearchInput')?.value.trim();
   const root = $('#cveSearchResults');
   if (!query || !root) return;
-  root.innerHTML = '<div class="no-results">正在查询本地 CVE 库...</div>';
+  root.innerHTML = '<div class="no-results">正在查询本地漏洞库...</div>';
   try {
     const response = await fetch(`/api/cve/search?q=${encodeURIComponent(query)}&limit=30`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'CVE 查询失败');
     root.innerHTML = data.items.length ? data.items.map(item => `<article>
-      <div><strong>${escapeHtml(item.id)}</strong><span class="severity-badge ${escapeHtml(item.severity || 'high')}">${escapeHtml(severityNames[item.severity] || item.severity || '未知')}</span>${item.knownExploited ? '<b class="kev-label">KEV</b>' : ''}</div>
+      <div><strong>${escapeHtml(item.id)}</strong><span class="severity-badge ${escapeHtml(item.severity || 'unknown')}">${escapeHtml(severityNames[item.severity] || item.severity || '未知')}</span>${item.knownExploited ? '<b class="kev-label">KEV</b>' : ''}${item.source ? `<b class="local-source-label">${escapeHtml(item.source)}</b>` : ''}</div>
+      ${item.title ? `<h4>${escapeHtml(item.title)}</h4>` : ''}
       <p>${escapeHtml(item.description || '暂无漏洞描述')}</p>
-      <footer><span>CVSS ${escapeHtml(item.cvss ?? 'N/A')}</span><span>${escapeHtml((item.cwes || []).join(', ') || 'CWE 未标注')}</span></footer>
-    </article>`).join('') : '<div class="no-results">本地库未找到匹配项；全量同步尚未完成时可稍后重试</div>';
+      <footer><span>CVSS ${escapeHtml(item.cvss ?? 'N/A')}</span><span>${escapeHtml((item.cveIds || item.cwes || []).join(', ') || (item.type === 'local-advisory' ? '暂未映射 CVE' : 'CWE 未标注'))}</span>${item.localAdvisories?.length ? `<span>国内公告 ${formatNumber(item.localAdvisories.length)}</span>` : ''}</footer>
+    </article>`).join('') : '<div class="no-results">本地库未找到匹配项；同步尚未完成时可稍后重试</div>';
   } catch (error) {
     root.innerHTML = `<div class="warning-banner">${escapeHtml(error.message)}</div>`;
   }
@@ -1066,7 +1068,7 @@ async function syncFullCveCatalog() {
       state.health = state.health || {};
       state.health.cveCatalog = data;
     }
-    toast('NVD 全量 CVE 与 CISA KEV 已开始后台同步，可继续进行代码扫描');
+    toast('NVD、CISA KEV 与已配置的国内公告源已开始后台同步');
     startCveStatusPolling();
   } catch (error) {
     toast(error.message || 'CVE 同步启动失败');
@@ -1086,7 +1088,7 @@ function startCveStatusPolling() {
       if (!data.sync?.running && !data.catalogProgress?.running) {
         clearInterval(state.cvePoll);
         state.cvePoll = null;
-        toast(`CVE 同步完成，本地库现有 ${formatNumber(data.cves)} 条 CVE，KEV ${formatNumber(data.knownExploited)} 条`);
+        toast(`漏洞库同步完成：CVE ${formatNumber(data.cves)}，KEV ${formatNumber(data.knownExploited)}，国内公告 ${formatNumber(data.localAdvisories || 0)}`);
       }
     } catch (_) {}
   }, 5000);

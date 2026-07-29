@@ -267,8 +267,10 @@ main { min-height: calc(100vh - 64px); }
 .cve-search-results article { padding: 12px; border: 1px solid var(--line); background: #fff; }
 .cve-search-results article > div { display: flex; align-items: center; gap: 8px; }.cve-search-results article > div strong { font-size: 12px; }
 .cve-search-results article p { margin: 8px 0; color: #4c5b64; font-size: 11px; line-height: 1.55; }
+.cve-search-results article h4 { margin: 8px 0 0; font-size: 11px; }
 .cve-search-results article footer { display: flex; gap: 14px; color: var(--muted); font-size: 9px; }
 .kev-label { padding: 2px 5px; background: #fff0ef; color: #a8322d; font-size: 8px; }
+.local-source-label { padding: 2px 5px; background: #e9f5ff; color: #17608a; font-size: 8px; }
 .source-matrix-panel { padding: 18px 20px; border-bottom: 1px solid var(--line); background: #f8fbfd; }
 .source-matrix-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: start; margin-bottom: 12px; }
 .source-matrix-head h3 { margin: 0 0 6px; font-size: 13px; }.source-matrix-head p { max-width: 960px; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.65; }

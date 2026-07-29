@@ -42,7 +42,7 @@ class SentinelSmokeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, msg=response.get_data(as_text=True))
         data = response.get_json()
         self.assertGreater(data["summary"]["findings"], 0)
-        self.assertEqual(data["engine"]["version"], "2.2.0")
+        self.assertEqual(data["engine"]["version"], "2.2.1")
         self.assertEqual(data["summary"]["potentialFindings"], data["summary"]["findings"])
         self.assertEqual(data["summary"]["knownCveFindings"], 0)
         self.assertIn("exploitPoint", data["findings"][0]["exploit"])
@@ -143,7 +143,7 @@ class SentinelSmokeTests(unittest.TestCase):
         sarif = response.get_json()
         self.assertEqual(sarif["version"], "2.1.0")
         run = sarif["runs"][0]
-        self.assertEqual(run["tool"]["driver"]["version"], "2.2.0")
+        self.assertEqual(run["tool"]["driver"]["version"], "2.2.1")
         self.assertEqual(len(run["results"]), scan["summary"]["findings"])
         self.assertEqual(len({rule["id"] for rule in run["tool"]["driver"]["rules"]}), len(run["tool"]["driver"]["rules"]))
         first = run["results"][0]
@@ -319,6 +319,51 @@ class SentinelSmokeTests(unittest.TestCase):
         capabilities = self.client.get("/api/v1/capabilities")
         self.assertEqual(capabilities.status_code, 200)
         self.assertIn("vulnerabilitySources", capabilities.get_json())
+
+    def test_domestic_advisory_feed_is_active_enriched_and_searchable(self):
+        feed = {
+            "schemaVersion": "1.0",
+            "source": "CNVD",
+            "advisories": [{
+                "id": "CNVD-2099-4321",
+                "cveIds": ["CVE-2099-12345"],
+                "title": "示例组件远程代码执行漏洞",
+                "severity": "高危",
+                "cvss": 8.8,
+                "published": "2099-01-02",
+                "description": "用于验证国内公告与 CVE 的关联。",
+                "references": ["https://example.test/CNVD-2099-4321"],
+                "affected": [{"vendor": "示例厂商", "product": "示例组件"}],
+            }],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = CVECatalog(Path(temp) / "catalog.db")
+            with mock.patch.dict(os.environ, {
+                "SENTINEL_CNVD_FEED_URL": "https://feeds.example/cnvd.json",
+            }, clear=True), mock.patch.object(catalog, "_fetch_json", return_value=feed):
+                summary = known_source_summary()
+                cnvd = next(item for item in summary["items"] if item["id"] == "cnvd")
+                self.assertTrue(cnvd["active"])
+                self.assertEqual(cnvd["adapter"], "normalized-advisory-feed")
+                self.assertEqual(catalog.sync_local_advisory_source("CNVD"), 1)
+
+            domestic_only = catalog.lookup(["CVE-2099-12345"])["CVE-2099-12345"]
+            self.assertEqual(domestic_only["severity"], "high")
+            self.assertEqual(domestic_only["localAdvisories"][0]["id"], "CNVD-2099-4321")
+            local_result = catalog.search("CNVD-2099-4321")[0]
+            self.assertEqual(local_result["type"], "local-advisory")
+            self.assertEqual(local_result["cveIds"], ["CVE-2099-12345"])
+
+            catalog._upsert_nvd([{"cve": {
+                "id": "CVE-2099-12345",
+                "descriptions": [{"lang": "en", "value": "NVD description"}],
+            }}])
+            enriched = catalog.lookup(["CVE-2099-12345"])["CVE-2099-12345"]
+            self.assertEqual(enriched["description"], "NVD description")
+            self.assertEqual(enriched["localAdvisories"][0]["title"], "示例组件远程代码执行漏洞")
+            status = catalog.status()
+            self.assertEqual(status["localAdvisories"], 1)
+            self.assertEqual(status["localAdvisoriesBySource"], {"CNVD": 1})
 
     def test_model_api_config_is_saved_masked_and_probeable(self):
         class FakeResponse:

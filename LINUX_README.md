@@ -1,4 +1,4 @@
-# Sentinel SAST v2.2.0 - Linux Edition
+# Sentinel SAST v2.2.1 - Linux Edition
 
 This archive is the Linux release of Sentinel SAST. It does not include the
 Windows launcher, local CVE databases, scan history, IDE files, or caches.

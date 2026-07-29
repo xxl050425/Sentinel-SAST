@@ -1,4 +1,4 @@
-"""SQLite-backed CVE catalog synchronized from NVD and CISA KEV."""
+"""SQLite-backed catalog for NVD, CISA KEV, and normalized local advisories."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -23,6 +24,10 @@ from vulnerability_sources import known_source_summary
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 NVD_API_HOST = urllib.parse.urlsplit(NVD_API).hostname
+DOMESTIC_ADVISORY_SOURCES = {
+    "CNVD": ("SENTINEL_CNVD_FEED_URL", "SENTINEL_CNVD_FEED_TOKEN"),
+    "CNNVD": ("SENTINEL_CNNVD_FEED_URL", "SENTINEL_CNNVD_FEED_TOKEN"),
+}
 
 
 class _NVDFeedSizeError(ValueError):
@@ -102,11 +107,28 @@ class CVECatalog:
                     PRIMARY KEY(cve_id, criteria)
                 );
                 CREATE INDEX IF NOT EXISTS idx_cpe_product ON cpe_matches(vendor,product);
+                CREATE TABLE IF NOT EXISTS local_advisories (
+                    source TEXT NOT NULL,
+                    advisory_id TEXT NOT NULL,
+                    cve_id TEXT NOT NULL DEFAULT '',
+                    title TEXT,
+                    severity TEXT,
+                    cvss REAL,
+                    published TEXT,
+                    modified TEXT,
+                    description TEXT,
+                    references_json TEXT,
+                    affected_json TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(source, advisory_id, cve_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_local_advisories_cve ON local_advisories(cve_id);
+                CREATE INDEX IF NOT EXISTS idx_local_advisories_id ON local_advisories(advisory_id);
             """)
 
     @staticmethod
-    def _fetch_json(url: str, timeout: int = 30) -> dict:
-        headers = {"Accept": "application/json", "User-Agent": "Sentinel-SAST/2.1"}
+    def _fetch_json(url: str, timeout: int = 30, first_hop_headers: Optional[dict] = None) -> dict:
+        headers = {"Accept": "application/json", "User-Agent": "Sentinel-SAST/2.2.1"}
         api_key = os.environ.get("NVD_API_KEY")
         request = urllib.request.Request(url, headers=headers)
         try:
@@ -126,6 +148,9 @@ class CVECatalog:
             # An unredirected header is sent on the first request only, so an
             # NVD redirect cannot disclose the API key to another origin.
             request.add_unredirected_header("apiKey", api_key)
+        for name, value in (first_hop_headers or {}).items():
+            if value:
+                request.add_unredirected_header(str(name), str(value))
         with secure_urlopen(request, timeout=timeout) as response:
             max_bytes = int(os.environ.get("SENTINEL_MAX_CVE_RESPONSE_BYTES", str(64 * 1024 ** 2)))
             raw = response.read(max_bytes + 1)
@@ -306,6 +331,136 @@ class CVECatalog:
         return len(rows)
 
     @staticmethod
+    def _local_severity(value) -> str:
+        aliases = {
+            "critical": "critical", "严重": "critical", "超危": "critical",
+            "high": "high", "高": "high", "高危": "high",
+            "medium": "medium", "moderate": "medium", "中": "medium", "中危": "medium",
+            "low": "low", "低": "low", "低危": "low",
+        }
+        return aliases.get(str(value or "").strip().lower(), "unknown")
+
+    @staticmethod
+    def _local_text(value, limit: int) -> str:
+        return str(value or "").strip()[:limit]
+
+    @classmethod
+    def _normalize_local_advisory(cls, source: str, item: dict) -> dict:
+        if not isinstance(item, dict):
+            raise ValueError("%s Feed 公告必须是对象" % source)
+        advisory_id = cls._local_text(item.get("id"), 128).upper()
+        if not re.fullmatch(r"%s-[A-Z0-9][A-Z0-9._-]{2,120}" % source, advisory_id):
+            raise ValueError("%s Feed 包含无效公告编号" % source)
+        cve_ids = item.get("cveIds", [])
+        if not isinstance(cve_ids, list):
+            raise ValueError("%s %s 的 cveIds 必须是数组" % (source, advisory_id))
+        if len(cve_ids) > 100:
+            raise ValueError("%s %s 的 CVE 映射超过限制" % (source, advisory_id))
+        normalized_cves = []
+        for value in cve_ids:
+            cve_id = cls._local_text(value, 32).upper()
+            if not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,}", cve_id):
+                raise ValueError("%s %s 包含无效 CVE 编号" % (source, advisory_id))
+            normalized_cves.append(cve_id)
+        references = item.get("references", [])
+        if not isinstance(references, list):
+            raise ValueError("%s %s 的 references 必须是数组" % (source, advisory_id))
+        normalized_references = []
+        for entry in references[:50]:
+            url = entry.get("url") if isinstance(entry, dict) else entry
+            url = cls._local_text(url, 2048)
+            parsed = urllib.parse.urlsplit(url)
+            if url and parsed.scheme.lower() in {"http", "https"} and parsed.hostname:
+                normalized_references.append(url)
+        affected = item.get("affected", [])
+        if not isinstance(affected, list):
+            raise ValueError("%s %s 的 affected 必须是数组" % (source, advisory_id))
+        affected = [entry for entry in affected[:100] if isinstance(entry, (dict, str))]
+        if len(json.dumps(affected, ensure_ascii=False)) > 64 * 1024:
+            raise ValueError("%s %s 的 affected 数据超过限制" % (source, advisory_id))
+        score = item.get("cvss")
+        if score in (None, ""):
+            score = None
+        else:
+            try:
+                score = float(score)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("%s %s 的 CVSS 无效" % (source, advisory_id)) from exc
+            if not 0 <= score <= 10:
+                raise ValueError("%s %s 的 CVSS 超出范围" % (source, advisory_id))
+        return {
+            "source": source,
+            "id": advisory_id,
+            "cveIds": sorted(set(normalized_cves)),
+            "title": cls._local_text(item.get("title"), 1000),
+            "severity": cls._local_severity(item.get("severity")),
+            "cvss": score,
+            "published": cls._local_text(item.get("published"), 64),
+            "modified": cls._local_text(item.get("modified"), 64),
+            "description": cls._local_text(item.get("description"), 12000),
+            "references": normalized_references,
+            "affected": affected,
+        }
+
+    def _replace_local_advisories(self, source: str, advisories: List[dict]) -> int:
+        now = time.strftime(self.SYNC_TIME_FORMAT)
+        rows = []
+        for advisory in advisories:
+            cve_ids = advisory["cveIds"] or [""]
+            for cve_id in cve_ids:
+                rows.append((
+                    source, advisory["id"], cve_id, advisory["title"], advisory["severity"],
+                    advisory["cvss"], advisory["published"], advisory["modified"],
+                    advisory["description"], json.dumps(advisory["references"], ensure_ascii=False),
+                    json.dumps(advisory["affected"], ensure_ascii=False), now,
+                ))
+        with self._db() as db:
+            db.execute("DELETE FROM local_advisories WHERE source=?", (source,))
+            if rows:
+                db.executemany("""
+                    INSERT INTO local_advisories(
+                      source,advisory_id,cve_id,title,severity,cvss,published,modified,
+                      description,references_json,affected_json,updated_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                """, rows)
+        self._set_metadata("%s_updated_at" % source.lower(), now)
+        return len(advisories)
+
+    def sync_local_advisory_source(self, source: str) -> int:
+        source = source.upper()
+        if source not in DOMESTIC_ADVISORY_SOURCES:
+            raise ValueError("不支持的本地公告源：%s" % source)
+        url_env, token_env = DOMESTIC_ADVISORY_SOURCES[source]
+        url = os.environ.get(url_env, "").strip()
+        if not url:
+            return 0
+        token = os.environ.get(token_env, "").strip()
+        headers = {"Authorization": "Bearer %s" % token} if token else None
+        payload = self._fetch_json(url, timeout=30, first_hop_headers=headers)
+        if not isinstance(payload, dict):
+            raise ValueError("%s Feed 根节点必须是对象" % source)
+        schema_version = str(payload.get("schemaVersion", "")).strip()
+        if not re.fullmatch(r"1(?:\.[0-9]+)*", schema_version):
+            raise ValueError("%s Feed schemaVersion 必须为 1.x" % source)
+        if str(payload.get("source", "")).strip().upper() != source:
+            raise ValueError("%s Feed source 字段不匹配" % source)
+        items = payload.get("advisories")
+        if not isinstance(items, list):
+            raise ValueError("%s Feed advisories 必须是数组" % source)
+        max_items = max(1, int(os.environ.get("SENTINEL_MAX_LOCAL_ADVISORIES", "200000")))
+        if len(items) > max_items:
+            raise ValueError("%s Feed 公告数量超过限制" % source)
+        if not items and not payload.get("allowEmpty"):
+            with self._db() as db:
+                existing = db.execute(
+                    "SELECT 1 FROM local_advisories WHERE source=? LIMIT 1", (source,)
+                ).fetchone()
+            if existing:
+                raise ValueError("%s Feed 空快照需要 allowEmpty=true" % source)
+        normalized = [self._normalize_local_advisory(source, item) for item in items]
+        return self._replace_local_advisories(source, normalized)
+
+    @staticmethod
     def _iso(value: dt.datetime) -> str:
         return value.astimezone(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -456,11 +611,22 @@ class CVECatalog:
         errors = []
         kev_count = 0
         nvd_count = 0
+        local_counts = {}
         try:
             try:
                 kev_count = self.update_kev()
             except Exception as exc:
                 errors.append("CISA KEV: %s" % exc)
+            source_items = known_source_summary().get("items", [])
+            active_local_sources = {
+                item.get("id", "").upper() for item in source_items
+                if item.get("active") and item.get("adapter") == "normalized-advisory-feed"
+            }
+            for source in sorted(active_local_sources):
+                try:
+                    local_counts[source] = self.sync_local_advisory_source(source)
+                except Exception as exc:
+                    errors.append("%s: %s" % (source, exc))
             try:
                 nvd_count = self.sync_nvd(full=full)
             except Exception as exc:
@@ -473,8 +639,8 @@ class CVECatalog:
             try:
                 self._set_metadata("last_sync_summary", json.dumps({
                     "kev": kev_count, "nvd": nvd_count, "full": full,
-                    "errors": errors, "at": finished_at,
-                }))
+                    "localAdvisories": local_counts, "errors": errors, "at": finished_at,
+                }, ensure_ascii=False))
             except Exception as exc:
                 errors.append("sync summary: %s" % exc)
             try:
@@ -540,6 +706,10 @@ class CVECatalog:
             """ % placeholders, ids).fetchall()
             # KEV can contain a CVE before its NVD record has been synchronized.
             kev_only = db.execute("SELECT * FROM kev WHERE cve_id IN (%s)" % placeholders, ids).fetchall()
+            local_rows = db.execute(
+                "SELECT * FROM local_advisories WHERE cve_id IN (%s) ORDER BY source,advisory_id" % placeholders,
+                ids,
+            ).fetchall()
         result = {}
         for row in rows:
             result[row["cve_id"]] = {
@@ -553,6 +723,21 @@ class CVECatalog:
         for row in kev_only:
             if row["cve_id"] not in result:
                 result[row["cve_id"]] = {"id": row["cve_id"], "knownExploited": True, "kev": {"vendor": row["vendor"], "product": row["product"], "name": row["vulnerability_name"], "dateAdded": row["date_added"], "dueDate": row["due_date"], "requiredAction": row["required_action"], "ransomware": row["ransomware"], "notes": row["notes"]}}
+        for row in local_rows:
+            advisory = {
+                "id": row["advisory_id"], "source": row["source"], "title": row["title"],
+                "severity": row["severity"], "cvss": row["cvss"], "published": row["published"],
+                "modified": row["modified"], "description": row["description"],
+                "references": json.loads(row["references_json"] or "[]"),
+                "affected": json.loads(row["affected_json"] or "[]"),
+            }
+            current = result.setdefault(row["cve_id"], {
+                "id": row["cve_id"], "published": row["published"], "modified": row["modified"],
+                "severity": row["severity"], "cvss": row["cvss"], "cwes": [],
+                "description": row["description"] or row["title"], "references": advisory["references"],
+                "knownExploited": False, "kev": None,
+            })
+            current.setdefault("localAdvisories", []).append(advisory)
         return result
 
     @staticmethod
@@ -615,8 +800,30 @@ class CVECatalog:
                          published DESC
                 LIMIT ?
             """, (needle.upper(), needle, limit)).fetchall()
+            local_rows = db.execute("""
+                SELECT * FROM local_advisories
+                WHERE advisory_id LIKE ? OR title LIKE ? OR description LIKE ? OR cve_id LIKE ?
+                ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+                         published DESC
+                LIMIT ?
+            """, (needle.upper(), needle, needle, needle.upper(), limit)).fetchall()
         details = self.lookup([row["cve_id"] for row in rows])
-        return [details[row["cve_id"]] for row in rows if row["cve_id"] in details]
+        results = [details[row["cve_id"]] for row in rows if row["cve_id"] in details]
+        local_items = {}
+        for row in local_rows:
+            key = (row["source"], row["advisory_id"])
+            item = local_items.setdefault(key, {
+                "id": row["advisory_id"], "type": "local-advisory", "source": row["source"],
+                "title": row["title"], "severity": row["severity"], "cvss": row["cvss"],
+                "published": row["published"], "modified": row["modified"],
+                "description": row["description"], "references": json.loads(row["references_json"] or "[]"),
+                "affected": json.loads(row["affected_json"] or "[]"), "cveIds": [], "cwes": [],
+                "knownExploited": False,
+            })
+            if row["cve_id"]:
+                item["cveIds"].append(row["cve_id"])
+        results.extend(local_items.values())
+        return results[:limit]
 
     def status(self) -> dict:
         with self._db() as db:
@@ -624,6 +831,9 @@ class CVECatalog:
             kev = db.execute("SELECT COUNT(*) FROM kev").fetchone()[0]
             cpe_matches = db.execute("SELECT COUNT(*) FROM cpe_matches").fetchone()[0]
             severity_rows = db.execute("SELECT severity,COUNT(*) AS count FROM cves GROUP BY severity").fetchall()
+            local_rows = db.execute(
+                "SELECT source,COUNT(DISTINCT advisory_id) AS count FROM local_advisories GROUP BY source"
+            ).fetchall()
         with self.lock:
             state = dict(self.sync_state)
         progress_raw = self._metadata("nvd_sync_progress")
@@ -635,15 +845,20 @@ class CVECatalog:
         active_source_names = [item["name"] for item in source_summary["items"] if item.get("active")]
         return {
             "cves": cves, "knownExploited": kev, "cpeMatches": cpe_matches,
+            "localAdvisories": sum(row["count"] for row in local_rows),
+            "localAdvisoriesBySource": {row["source"]: row["count"] for row in local_rows},
             "severity": {row["severity"]: row["count"] for row in severity_rows},
             "nvdIncrementalAt": self._metadata("nvd_incremental_at"),
             "nvdFullAt": self._metadata("nvd_full_at"),
             "kevUpdatedAt": self._metadata("kev_updated_at"),
+            "cnvdUpdatedAt": self._metadata("cnvd_updated_at"),
+            "cnnvdUpdatedAt": self._metadata("cnnvd_updated_at"),
             "lastSyncSummary": self._metadata("last_sync_summary"),
             "partialSync": self._metadata("nvd_partial"),
             "sync": state,
             "catalogProgress": catalog_progress,
             "sources": active_source_names,
+            "knownSources": source_summary,
         }
 
 

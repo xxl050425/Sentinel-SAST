@@ -1,4 +1,4 @@
-# Sentinel SAST v2.2.0 - Windows Edition
+# Sentinel SAST v2.2.1 - Windows Edition
 
 This archive is the Windows release of Sentinel SAST. It does not include the
 Linux launcher, Docker files, local CVE databases, scan history, IDE files, or

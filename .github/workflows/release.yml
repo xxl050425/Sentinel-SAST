@@ -52,7 +52,7 @@ jobs:
             cve_catalog.py model_config.py network_utils.py pentest_review.py
             report_formats.py scan_jobs.py sentinel_server.py sync_cve.py
             vulnerability_db.py vulnerability_sources.py web_crawler.py
-            static templates tests
+            static templates tests docs
           )
           cp -a "${common[@]}" "release/$windows/"
           cp -a "${common[@]}" "release/$linux/"

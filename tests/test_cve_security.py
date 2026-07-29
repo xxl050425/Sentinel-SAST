@@ -122,6 +122,76 @@ class CVESecurityTests(unittest.TestCase):
 
         self.assertEqual(len(calls), feeds_per_refresh * 2)
 
+    def test_domestic_feed_token_is_first_hop_only(self):
+        payload = json.dumps({
+            "schemaVersion": "1.0",
+            "source": "CNVD",
+            "advisories": [{"id": "CNVD-2099-0001", "cveIds": ["CVE-2099-0001"]}],
+        }).encode("utf-8")
+        requests = []
+
+        def fake_open(request, timeout=0):
+            requests.append(request)
+            return _Response(payload)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            catalog = CVECatalog(Path(temp_dir) / "catalog.db")
+            with mock.patch.dict(os.environ, {
+                "SENTINEL_CNVD_FEED_URL": "https://feeds.example/cnvd.json",
+                "SENTINEL_CNVD_FEED_TOKEN": "domestic-secret",
+            }, clear=False), mock.patch("cve_catalog.secure_urlopen", side_effect=fake_open):
+                self.assertEqual(catalog.sync_local_advisory_source("CNVD"), 1)
+
+        first_hop = {key.lower(): value for key, value in requests[0].unredirected_hdrs.items()}
+        self.assertEqual(first_hop["authorization"], "Bearer domestic-secret")
+        redirected = urllib.request.HTTPRedirectHandler().redirect_request(
+            requests[0], None, 302, "Found", {}, "https://other.example/collect"
+        )
+        self.assertNotIn("authorization", {key.lower() for key, _value in redirected.header_items()})
+
+    def test_invalid_domestic_snapshot_preserves_previous_data(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            catalog = CVECatalog(Path(temp_dir) / "catalog.db")
+            catalog._replace_local_advisories("CNVD", [catalog._normalize_local_advisory("CNVD", {
+                "id": "CNVD-2099-0001", "cveIds": ["CVE-2099-0001"], "title": "已缓存公告",
+            })])
+            invalid = {
+                "schemaVersion": "1.0", "source": "CNVD",
+                "advisories": [{"id": "INVALID", "cveIds": []}],
+            }
+            with mock.patch.dict(os.environ, {
+                "SENTINEL_CNVD_FEED_URL": "https://feeds.example/cnvd.json",
+            }, clear=False), mock.patch.object(catalog, "_fetch_json", return_value=invalid):
+                with self.assertRaisesRegex(ValueError, "无效公告编号"):
+                    catalog.sync_local_advisory_source("CNVD")
+            self.assertEqual(catalog.search("CNVD-2099-0001")[0]["title"], "已缓存公告")
+
+    def test_domestic_feed_rejects_future_schema_major(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            catalog = CVECatalog(Path(temp_dir) / "catalog.db")
+            payload = {"schemaVersion": "10.0", "source": "CNVD", "advisories": []}
+            with mock.patch.dict(os.environ, {
+                "SENTINEL_CNVD_FEED_URL": "https://feeds.example/cnvd.json",
+            }, clear=False), mock.patch.object(catalog, "_fetch_json", return_value=payload):
+                with self.assertRaisesRegex(ValueError, "schemaVersion"):
+                    catalog.sync_local_advisory_source("CNVD")
+
+    def test_domestic_feed_requires_confirmation_before_emptying_snapshot(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            catalog = CVECatalog(Path(temp_dir) / "catalog.db")
+            catalog._replace_local_advisories("CNVD", [catalog._normalize_local_advisory("CNVD", {
+                "id": "CNVD-2099-0001", "cveIds": [], "title": "保留公告",
+            })])
+            payload = {"schemaVersion": "1.0", "source": "CNVD", "advisories": []}
+            with mock.patch.dict(os.environ, {
+                "SENTINEL_CNVD_FEED_URL": "https://feeds.example/cnvd.json",
+            }, clear=False), mock.patch.object(catalog, "_fetch_json", return_value=payload):
+                with self.assertRaisesRegex(ValueError, "allowEmpty"):
+                    catalog.sync_local_advisory_source("CNVD")
+                payload["allowEmpty"] = True
+                self.assertEqual(catalog.sync_local_advisory_source("CNVD"), 0)
+            self.assertEqual(catalog.search("CNVD-2099-0001"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

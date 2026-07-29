@@ -1,12 +1,12 @@
-# Sentinel SAST 2.2.0 代码审计与漏洞扫描平台
+# Sentinel SAST 2.2.1 代码审计与漏洞扫描平台
 
 本地部署的自动代码审计平台。上传源码目录、单文件或压缩包后，会立即执行流式静态扫描、敏感信息检测、依赖清单解析和 OSV 已知漏洞查询，并为每个命中项给出源码证据、潜在利用点、攻击路径、验证载荷与修复建议。
 
 ## 直接下载
 
-- [Windows 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.0/Sentinel-SAST-v2.2.0-Windows.zip)
-- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.0/Sentinel-SAST-v2.2.0-Linux.zip)
-- [v2.2.0 双平台发布页与 SHA-256 校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/v2.2.0)
+- [Windows 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.1/Sentinel-SAST-v2.2.1-Windows.zip)
+- [Linux 版本 ZIP 压缩包](https://github.com/xxl050425/Sentinel-SAST/releases/download/v2.2.1/Sentinel-SAST-v2.2.1-Linux.zip)
+- [v2.2.1 双平台发布页与 SHA-256 校验文件](https://github.com/xxl050425/Sentinel-SAST/releases/tag/v2.2.1)
 
 Windows 与 Linux 压缩包来自同一个版本提交，核心功能完全一致。每个包只保留对应平台的启动器和说明文件，不包含本机 CVE 数据库或历史扫描结果。首次启动会创建隔离的 Python 虚拟环境并安装依赖。
 
@@ -18,7 +18,7 @@ Windows 与 Linux 压缩包来自同一个版本提交，核心功能完全一�
 - **依赖漏洞扫描**：解析 `requirements.txt`、`Pipfile.lock`、`package.json`、`package-lock.json`、`composer.lock`、`Cargo.lock`、`go.mod`、`pom.xml` 等；联网时查询 OSV，离线时使用本地缓存。
 - **网址自动取源码**：输入 GitHub、GitLab、Gitee、Bitbucket 等仓库地址会自动浅克隆，也可以输入 ZIP/TAR/7Z 或单个源码文件网址，下载完成后立即扫描。
 - **浏览器深度采集**：复用本机 Edge/Chrome，递归访问同源页面并捕获动态 JS/CSS、XHR/Fetch 文本响应、iframe、新标签页、弹窗、运行时 `eval` 脚本和 Source Map 原始源码；Playwright 不可用时自动退回静态递归采集。
-- **多源 CVE 情报**：OSV/GitHub Security Advisories 用于版本受影响判断，NVD 提供完整 CVE/CVSS/CWE/描述，CISA KEV 标记已知在野利用与整改期限。
+- **多源漏洞情报**：OSV/GHSA 用于版本受影响判断，NVD 提供 CVE/CVSS/CWE/CPE，CISA KEV 标记在野利用；CNVD/CNNVD 可通过授权的标准化 JSON Feed 同步中文公告并关联 CVE。
 - **全量 CVE 本地库**：可在界面点击“同步全部 CVE”，将 NVD 全量数据存入 SQLite；日常启动执行最近修改 CVE 的增量同步。
 - **SBOM/CPE 匹配**：支持 CycloneDX JSON/XML、SPDX JSON 中的 PURL 与 CPE 2.3；使用 NVD CPE 版本范围关联非包管理器产品的 CVE。
 - **漏洞库自动完善**：启动和每次扫描时按更新间隔检查自定义规则源；可在“规则与漏洞库”页面手动更新。远程规则仅作为 JSON 数据加载，不执行远程代码。
@@ -86,7 +86,7 @@ $env:SENTINEL_ALLOW_PRIVATE_TARGETS = "1"
 
 ## 在线漏洞库
 
-依赖漏洞默认查询 `https://api.osv.dev/v1/querybatch`，结果缓存在 `instance/vulnerability_db.json`。NVD 与 CISA KEV 数据存储在 `instance/cve_catalog.db`。设置离线模式：
+依赖漏洞默认查询 `https://api.osv.dev/v1/querybatch`，结果缓存在 `instance/vulnerability_db.json`。NVD、CISA KEV 与已配置的 CNVD/CNNVD 公告存储在 `instance/cve_catalog.db`。设置离线模式：
 
 ```powershell
 $env:SENTINEL_OFFLINE = "1"
@@ -116,6 +116,17 @@ Invoke-RestMethod http://127.0.0.1:8765/api/cve/status
 ```powershell
 python .\sync_cve.py --full
 ```
+
+CNVD/CNNVD 使用授权或内部转换后的标准化 JSON Feed。配置 URL 后对应源会自动启用，并在上述同步流程中写入同一个 SQLite 目录：
+
+```powershell
+$env:SENTINEL_CNVD_FEED_URL = "https://feeds.example.com/cnvd.json"
+$env:SENTINEL_CNVD_FEED_TOKEN = "可选 Bearer Token"
+$env:SENTINEL_CNNVD_FEED_URL = "https://feeds.example.com/cnnvd.json"
+$env:SENTINEL_CNNVD_FEED_TOKEN = "可选 Bearer Token"
+```
+
+同步成功后可使用 CVE、CNVD、CNNVD 编号或中文关键词查询。Feed 契约、快照语义与安全边界见 [国内漏洞公告 Feed 接入规范](docs/domestic-advisory-feeds.md)。
 
 可通过 `SENTINEL_RULE_FEEDS` 配置一个或多个逗号分隔的 JSON 规则源：
 
@@ -160,6 +171,11 @@ $env:SENTINEL_RULE_FEEDS = "https://example.local/sentinel-rules.json"
 | `SENTINEL_NVD_MAX_PAGES` | 增量 20 / 全量 500 | 单次 NVD 同步最大页数 |
 | `SENTINEL_NVD_PAGE_SIZE` | 2000 | NVD 每页 CVE 数量 |
 | `SENTINEL_NVD_SYNC_METHOD` | feeds | `feeds` 使用官方年度压缩包，`api` 使用分页 API |
+| `SENTINEL_CNVD_FEED_URL` | 空 | 授权或内部转换后的 CNVD 标准化 JSON Feed |
+| `SENTINEL_CNVD_FEED_TOKEN` | 空 | CNVD Feed 可选 Bearer Token，仅发送到首跳请求 |
+| `SENTINEL_CNNVD_FEED_URL` | 空 | 授权或内部转换后的 CNNVD 标准化 JSON Feed |
+| `SENTINEL_CNNVD_FEED_TOKEN` | 空 | CNNVD Feed 可选 Bearer Token，仅发送到首跳请求 |
+| `SENTINEL_MAX_LOCAL_ADVISORIES` | 200000 | 单个国内公告快照允许的最大公告数 |
 | `SENTINEL_GIT_TIMEOUT` | 600 秒 | Git 仓库下载超时 |
 | `SENTINEL_DOWNLOAD_TIMEOUT` | 120 秒 | 普通网址下载超时 |
 | `SENTINEL_WEB_MAX_PAGES` | 100 | 单次网站递归采集页面上限 |
@@ -267,8 +283,8 @@ curl -X POST http://127.0.0.1:8765/api/v1/model-config \
 
 平台现在内置“知名漏洞库接入矩阵”，用于统一展示和管理主流漏洞情报源：
 
-- 原生已接入：NVD CVE/CPE、CISA KEV、OSV.dev、GitHub Security Advisories（经 OSV 聚合）。
-- 已登记可扩展：FIRST EPSS、Exploit-DB、Metasploit 模块库、MITRE CWE/CAPEC、CERT/CC VU、CNVD、CNNVD、Red Hat、Debian、Ubuntu、Alpine、SUSE、Microsoft MSRC、Apache、WPScan，以及 PyPI/npm/Maven/NuGet/Packagist/RubyGems/RustSec/Go 等生态公告库。
+- 原生已接入：NVD CVE/CPE、CISA KEV、OSV.dev、GitHub Security Advisories（经 OSV 聚合），以及配置标准化 Feed 后的 CNVD/CNNVD 中文公告。
+- 已登记可扩展：FIRST EPSS、Exploit-DB、Metasploit 模块库、MITRE CWE/CAPEC、CERT/CC VU、Red Hat、Debian、Ubuntu、Alpine、SUSE、Microsoft MSRC、Apache、WPScan，以及 PyPI/npm/Maven/NuGet/Packagist/RubyGems/RustSec/Go 等生态公告库。
 - 默认不会盲目调用所有外部服务；需要额外来源时可通过环境变量启用或接入自定义 JSON 规则 Feed。
 
 常用配置：
@@ -277,6 +293,8 @@ curl -X POST http://127.0.0.1:8765/api/v1/model-config \
 SENTINEL_VULN_SOURCES=all
 SENTINEL_DISABLED_VULN_SOURCES=exploit-db,metasploit
 SENTINEL_RULE_FEEDS=https://example.local/sentinel-rules.json
+SENTINEL_CNVD_FEED_URL=https://feeds.example.local/cnvd.json
+SENTINEL_CNNVD_FEED_URL=https://feeds.example.local/cnnvd.json
 ```
 
 新增接口：
@@ -285,4 +303,4 @@ SENTINEL_RULE_FEEDS=https://example.local/sentinel-rules.json
 - `GET /api/v1/vulndb/sources`：v1 版本漏洞源矩阵接口。
 - `GET /api/v1/capabilities`：现在同时返回 `vulnerabilitySources`。
 
-安全约束：API Key 仅从环境变量读取，接口只返回 `hasApiKey` 之类的布尔状态，不返回明文密钥；Exploit-DB/Metasploit 等源只作为 CVE/利用参考登记，平台不会下载或执行 PoC。
+安全约束：API Key/Feed Token 仅从环境变量读取，接口只返回 `hasApiKey` 之类的布尔状态，不返回明文密钥；Token 使用不可重定向请求头，仅发送到配置 URL 的首跳；Exploit-DB/Metasploit 等源只作为 CVE/利用参考登记，平台不会下载或执行 PoC。

@@ -47,7 +47,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
-            if curl --fail --silent http://127.0.0.1:8765/api/health | grep --quiet '"version":"2.2.0"'; then
+            if curl --fail --silent http://127.0.0.1:8765/api/health | grep --quiet '"version":"2.2.1"'; then
               exit 0
             fi
             sleep 1
